@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aml"
+version = "0.0.1"
+description = "Notebooks, experiments, and model training for AML transaction monitoring on IBM's synthetic AMLworld dataset."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "loguru==0.7.3",
+    "numpy==2.5.4",
+    "pandas==3.0.6",
+    "python-dotenv==1.2.4",
+    "tqdm==4.70.1",
+    "typer==0.27.3",
+]
+
+[project.optional-dependencies]
+data = [
+    "kagglehub==1.0.2",
+]
+notebooks = [
+    "ipykernel==7.4.0",
+    "jupyter==1.1.1",
+    "matplotlib==3.11.2",
+]
+dev = [
+    "aml[data,notebooks]",
+    "pytest==9.1.1",
+    "ruff==0.17.3",
+]
+
+[tool.setuptools.packages.find]
+include = ["aml*"]
+
+[tool.ruff]
+line-length = 99
+src = ["aml"]
+
+[tool.ruff.lint]
+extend-select = ["I"]  # Add import sorting
+
+[tool.ruff.lint.isort]
+known-first-party = ["aml"]
+force-sort-within-sections = true

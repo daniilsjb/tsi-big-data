@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+
+# Environments
+.env
+.venv/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Data and models: only the folder structure is tracked
+data/**
+!data/**/
+!data/**/.gitkeep
+models/**
+!models/.gitkeep
+
+# VS Code
+.vscode/
+
+# JetBrains
+.idea/

@@ -1,0 +1,127 @@
+# Big Data: AML Transaction Monitoring
+
+Notebooks, experiments, and model training for AML transaction monitoring on IBM's synthetic AMLworld dataset.
+
+## Prerequisites
+
+You need the following installed on your system:
+
+- Python 3.11+
+- GNU Make
+- Git
+
+## Getting Started
+
+```sh
+make requirements   # creates .venv and installs all dependencies
+make data           # downloads the public HI-Small dataset into data/raw
+```
+
+Run `make` with no arguments to list all available commands.
+
+## Common Commands
+
+| Command                   | Description                                                 |
+| ------------------------- | ----------------------------------------------------------- |
+| `make requirements`       | Create `.venv` (if missing) and install dependencies        |
+| `make create_environment` | Only create .venv                                           |
+| `make lint`               | Check formatting and lint errors with ruff                  |
+| `make format`             | Auto-fix lint errors and format code with ruff              |
+| `make test`               | Run tests with pytest                                       |
+| `make clean`              | Delete `__pycache__` directories                            |
+| `make data`               | Download the raw dataset (`aml/dataset.py`)                 |
+| `make features`           | Run `aml/features.py`                                       |
+| `make train`              | Run `aml/modeling/train.py`                                 |
+| `make predict`            | Run `aml/modeling/predict.py`                               |
+
+## Working on the Project
+
+### Pipeline scripts
+
+The scripts in `aml/` are small CLIs built with [Typer](https://typer.tiangolo.com/). Input and output paths have defaults but can be overridden:
+
+```sh
+python -m aml.modeling.train --help
+python -m aml.modeling.train --model-path models/experiment-1.pkl
+```
+
+Use `loguru.logger` for logging and `tqdm` for progress bars. `aml/config.py` sets them up to work together.
+
+### Notebooks
+
+- Name notebooks `<number>-<initials>-<description>.ipynb`, e.g. `1.0-db-initial-data-exploration.ipynb`.
+- Put reusable code in the `aml` package and import it, rather than copying it between notebooks.
+- `aml` is installed in editable mode, so code changes apply without reinstalling. Enable autoreload to pick them up without restarting the kernel:
+
+  ```python
+  %load_ext autoreload
+  %autoreload 2
+
+  from aml.config import RAW_DATA_DIR
+  ```
+
+Start Jupyter with `jupyter lab` from the activated venv, or select `.venv` as the kernel in your editor.
+
+### Paths and configuration
+
+- Use the paths from `aml.config` (`RAW_DATA_DIR`, `MODELS_DIR`, etc.) instead of hardcoding them. They resolve relative to the project root, so they work from scripts and notebooks alike.
+- Put secrets and machine-specific settings in `.env`. Importing `aml` loads it into `os.environ`.
+- When you add a new variable, also add it with a placeholder value to `.env.example`.
+
+### Data and models
+
+- Contents of `data/` and `models/` are not committed to Git. Only the folder structure is.
+- Treat `data/raw` as read-only. Write transformed data to `data/interim` or `data/processed`.
+
+### Dependencies
+
+Add packages to `pyproject.toml`, then run `make requirements`:
+
+- `dependencies` for anything the `aml` package itself needs at runtime.
+- `[project.optional-dependencies]` for everything else, grouped by use:
+  - `data` for downloading the raw dataset.
+  - `notebooks` for Jupyter and notebook-only libraries.
+  - `dev` for development tools (testing, linting) and other extras.
+
+### Before committing
+
+```sh
+make format
+make lint
+make test
+```
+
+## Project Organization
+
+The layout follows [Cookiecutter Data Science](https://cookiecutter-data-science.drivendata.org/) (v2).
+
+```txt
+├── aml                <- Source code for use in this project.
+│   ├── api            <- REST API serving model predictions (FastAPI).
+│   ├── dashboard      <- Analyst-facing dashboard (Streamlit).
+│   ├── modeling
+│   │   ├── __init__.py
+│   │   ├── predict.py <- Code to run model inference with trained models.
+│   │   └── train.py   <- Code to train models.
+│   ├── __init__.py    <- Makes aml a Python module.
+│   ├── config.py      <- Store useful variables and configuration.
+│   ├── dataset.py     <- Scripts to download or generate data.
+│   ├── features.py    <- Code to create features for modeling.
+│   └── plots.py       <- Code to create visualizations.
+├── data
+│   ├── external       <- Data from third party sources.
+│   ├── interim        <- Intermediate data that has been transformed.
+│   ├── processed      <- The final, canonical data sets for modeling.
+│   └── raw            <- The original, immutable data dump.
+├── docs               <- Project documentation.
+├── models             <- Trained and serialized models, model predictions, or model summaries.
+├── notebooks          <- Jupyter notebooks (see naming convention above).
+├── references         <- Data dictionaries, manuals, and all other explanatory materials.
+├── reports            <- Generated analysis as HTML, PDF, LaTeX, etc.
+│   └── figures        <- Generated graphics and figures to be used in reporting.
+├── tests              <- Unit tests for the project code.
+├── .env.example       <- Template for the local .env file.
+├── Makefile           <- Makefile with convenience commands like `make data` or `make train`.
+├── pyproject.toml     <- Project metadata, dependencies, and tool configuration.
+└── README.md
+```
