@@ -85,7 +85,8 @@ Add packages to `pyproject.toml`, then run `make requirements`:
 - `[project.optional-dependencies]` for everything else, grouped by use:
   - `data` for downloading the raw dataset.
   - `notebooks` for Jupyter and notebook-only libraries.
-  - `dev` for development tools (testing, linting) and other extras.
+  - `check` for linting and testing, the only extra CI installs.
+  - `dev` for everything above plus other development extras.
 
 ### Before committing
 

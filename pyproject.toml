@@ -27,10 +27,12 @@ notebooks = [
     "jupytext==1.19.6",
     "matplotlib==3.11.2",
 ]
-dev = [
-    "aml[data,notebooks]",
+check = [
     "pytest==9.1.1",
     "ruff==0.17.3",
+]
+dev = [
+    "aml[data,notebooks,check]",
 ]
 
 [tool.setuptools.packages.find]

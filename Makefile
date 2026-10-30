@@ -11,6 +11,9 @@ SYSTEM_PYTHON ?= python3
 
 PYTHON = $(VENV_DIR)/bin/python
 
+# Optional dependency groups to install.
+EXTRAS ?= dev
+
 #################################################################################
 # COMMANDS                                                                      #
 #################################################################################
@@ -26,7 +29,7 @@ $(PYTHON):
 .PHONY: requirements
 requirements: $(PYTHON)
 	$(PYTHON) -m pip install -U pip
-	$(PYTHON) -m pip install -e ".[dev]"
+	$(PYTHON) -m pip install -e ".[$(EXTRAS)]"
 
 ## Delete all __pycache__ directories
 .PHONY: clean
