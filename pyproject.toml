@@ -24,6 +24,7 @@ data = [
 notebooks = [
     "ipykernel==7.4.0",
     "jupyter==1.1.1",
+    "jupytext==1.19.6",
     "matplotlib==3.11.2",
 ]
 dev = [
@@ -38,10 +39,20 @@ include = ["aml*"]
 [tool.ruff]
 line-length = 99
 src = ["aml"]
+extend-exclude = ["*.ipynb"]  # Notebooks are linted through their paired scripts
 
 [tool.ruff.lint]
 extend-select = ["I"]  # Add import sorting
 
+[tool.ruff.lint.per-file-ignores]
+"notebooks/*" = [
+    "B018",  # Bare expressions that display a value at the end of a cell
+    "E402",  # Imports in later cells
+]
+
 [tool.ruff.lint.isort]
 known-first-party = ["aml"]
 force-sort-within-sections = true
+
+[tool.jupytext]
+formats = "ipynb,py:percent"  # Pair every notebook with a script next to it

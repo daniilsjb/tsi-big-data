@@ -28,6 +28,7 @@ Run `make` with no arguments to list all available commands.
 | `make lint`               | Check formatting and lint errors with ruff                  |
 | `make format`             | Auto-fix lint errors and format code with ruff              |
 | `make test`               | Run tests with pytest                                       |
+| `make notebook NB=...`    | Sync a paired notebook and execute it to refresh outputs    |
 | `make clean`              | Delete `__pycache__` directories                            |
 | `make data`               | Download the raw dataset (`aml/dataset.py`)                 |
 | `make features`           | Run `aml/features.py`                                       |
@@ -56,6 +57,14 @@ Use `loguru.logger` for logging and `tqdm` for progress bars. `aml/config.py` se
 - Notebooks run with `notebooks/` as the working directory, so they reach project folders through relative paths such as `../data/raw`.
 
 Start Jupyter with `jupyter lab` from the activated venv, or select `.venv` as the kernel in your editor.
+
+Each notebook is a pair kept in sync by [Jupytext](https://jupytext.readthedocs.io/): a `.py` script in the `py:percent` format (cells start with `# %%`) and an `.ipynb` file with outputs. To work on a notebook:
+
+1. Edit the `.py` file. Edits made in Jupyter work too: Jupyter Lab saves both files when Jupytext is installed.
+2. Sync and execute it to refresh the `.ipynb` and its outputs: `make notebook NB=notebooks/1.0-db-eda.py`
+3. Commit both files. `git diff` and GitHub hide the `.ipynb` JSON, so review the `.py` diff.
+
+To start a new notebook, create the `.py` file and run `make notebook` on it to create the `.ipynb`.
 
 ### Paths and configuration
 
@@ -110,7 +119,7 @@ The layout follows [Cookiecutter Data Science](https://cookiecutter-data-science
 │   └── raw            <- The original, immutable data dump.
 ├── docs               <- Project documentation.
 ├── models             <- Trained and serialized models, model predictions, or model summaries.
-├── notebooks          <- Jupyter notebooks (see naming convention above).
+├── notebooks          <- Jupyter notebooks paired with py:percent scripts (see above).
 ├── references         <- Data dictionaries, manuals, and all other explanatory materials.
 ├── reports            <- Generated analysis as HTML, PDF, LaTeX, etc.
 │   └── figures        <- Generated graphics and figures to be used in reporting.

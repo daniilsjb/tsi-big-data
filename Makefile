@@ -36,19 +36,25 @@ clean:
 ## Lint using ruff
 .PHONY: lint
 lint:
-	$(PYTHON) -m ruff format --check $(MODULE_NAME) tests
-	$(PYTHON) -m ruff check $(MODULE_NAME) tests
+	$(PYTHON) -m ruff format --check $(MODULE_NAME) tests notebooks
+	$(PYTHON) -m ruff check $(MODULE_NAME) tests notebooks
 
 ## Format source code with ruff
 .PHONY: format
 format:
-	$(PYTHON) -m ruff check --fix $(MODULE_NAME) tests
-	$(PYTHON) -m ruff format $(MODULE_NAME) tests
+	$(PYTHON) -m ruff check --fix $(MODULE_NAME) tests notebooks
+	$(PYTHON) -m ruff format $(MODULE_NAME) tests notebooks
 
 ## Run tests
 .PHONY: test
 test:
 	$(PYTHON) -m pytest tests
+
+## Sync and execute a paired notebook (NB=notebooks/<name>.py)
+.PHONY: notebook
+notebook:
+	$(if $(NB),,$(error Set NB to a notebook or its paired script))
+	$(PYTHON) -m jupytext --set-kernel python3 --sync --execute $(NB)
 
 #################################################################################
 # PROJECT RULES                                                                 #
