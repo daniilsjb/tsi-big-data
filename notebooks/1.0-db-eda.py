@@ -38,7 +38,35 @@ from pathlib import Path
 import re
 from typing import IO
 
+import matplotlib.pyplot as plt
+from matplotlib.ticker import EngFormatter, MaxNLocator, PercentFormatter
+import numpy as np
 import pandas as pd
+
+# %%
+FIGURES_DIR = Path("../reports/figures")
+
+# Laundering and legitimate transactions keep the same colors in every chart
+LEGITIMATE_COLOR = "#2a78d6"
+LAUNDERING_COLOR = "#eb6834"
+NEUTRAL_COLOR = "#52514e"
+
+plt.rcParams.update(
+    {
+        "figure.dpi": 100,
+        "axes.spines.top": False,
+        "axes.spines.right": False,
+        "axes.grid": True,
+        "grid.color": "#e4e3df",
+        "axes.axisbelow": True,
+    }
+)
+
+
+def save_figure(fig: plt.Figure, name: str) -> None:
+    """Save a figure to the reports folder as a PDF for the LaTeX reports."""
+    fig.savefig(FIGURES_DIR / f"{name}.pdf", bbox_inches="tight")
+
 
 # %% [markdown]
 # ## Downloading the data
@@ -69,14 +97,25 @@ def sha256(path: Path, chunk: int = 1 << 20) -> str:
     return h.hexdigest()
 
 
+# %% [markdown]
+# ## Transactions
+#
+# The transactions file is the core of the dataset. It contains every transfer in the simulation,
+# with a label saying whether it's part of a laundering scheme. In this section, we load it with
+# the correct types, describe its structure and quality, and look at how laundering is distributed
+# across classes, amounts, currencies, payment formats, and banks.
+#
+# ### Loading the raw file
+#
+# First, we download the file and record its size and checksum.
+
+# %%
 transactions_path = download("HI-Small_Trans.csv")
-print(f"{transactions_path.name}: {transactions_path.stat().st_size / 2**20:.1f} MiB")
+print(f"{transactions_path.name}: {transactions_path.stat().st_size / 2**20:.1f} MB")
 print(f"sha256: {sha256(transactions_path)}")
 
 # %% [markdown]
-# ## Exploring the raw data
-#
-# We start with a plain `read_csv` to see what the raw file looks like.
+# Then we read it with a plain `read_csv` to see what the raw file looks like.
 
 # %%
 raw = pd.read_csv(transactions_path)
@@ -115,7 +154,7 @@ print(f"Distinct bank IDs as integers: {banks_as_integers:,}")
 del raw, bank_ids
 
 # %% [markdown]
-# ## Cleaning the columns
+# ### Cleaning the columns
 #
 # For convenience, we define a loader function which fixes every problem above:
 #
@@ -180,12 +219,7 @@ def load_transactions(source: Path | IO[str], has_header: bool = True) -> pd.Dat
 transactions = load_transactions(transactions_path)
 transactions.head()
 
-# %%
-transactions.info()
-
 # %% [markdown]
-# ### Sanity checks
-#
 # The cleaned data should match the published HI-Small figures: 5,078,345 transactions, 5,177
 # of them laundering, over 18 days in September 2022, and 30,528 distinct bank IDs.
 
@@ -201,17 +235,317 @@ assert pd.concat([transactions["from_bank"], transactions["to_bank"]]).nunique()
 assert all(pd.api.types.is_string_dtype(transactions[c]) for c in ID_COLUMNS)
 
 # %% [markdown]
-# ### Memory footprint
+# ### Overview
 #
-# The size of the cleaned DataFrame is a baseline for the larger variants: HI-Large has roughly
-# 35 times as many transactions, so it won't fit in memory as a pandas DataFrame on a typical
-# machine.
+# From here on, the analysis works on the cleaned transactions. Each row is one transfer
+# from a sender account to a receiver account:
+#
+# | Column               | Meaning                                                      |
+# | -------------------- | ------------------------------------------------------------ |
+# | `timestamp`          | When the transaction happened, to the minute                 |
+# | `from_bank`          | ID of the sender's bank                                      |
+# | `from_account`       | ID of the sender's account, unique only within its bank      |
+# | `to_bank`            | ID of the receiver's bank                                    |
+# | `to_account`         | ID of the receiver's account, unique only within its bank    |
+# | `amount_received`    | Amount credited to the receiver, in `receiving_currency`     |
+# | `receiving_currency` | Currency of the receiver's account                           |
+# | `amount_paid`        | Amount debited from the sender, in `payment_currency`        |
+# | `payment_currency`   | Currency of the sender's account                             |
+# | `payment_format`     | How the money moved, e.g., cheque, ACH, wire, or credit card |
+# | `is_laundering`      | Whether the transaction is part of a laundering scheme       |
 
 # %%
-memory = transactions.memory_usage(deep=True)
-print(f"Total: {memory.sum() / 2**20:,.1f} MB")
-(memory / 2**20).round(1).rename("MB")
+memory = transactions.memory_usage(deep=True, index=False)
+print(f"Shape: {transactions.shape[0]:,} rows x {transactions.shape[1]} columns")
+print(f"Memory: {memory.sum() / 2**20:,.1f} MB")
+pd.DataFrame(
+    {
+        "dtype": transactions.dtypes.astype(str),
+        "distinct": transactions.nunique(),
+        "missing": transactions.isna().sum(),
+        "MB": (memory / 2**20).round(1),
+    }
+)
 
+# %% [markdown]
+# The size of the cleaned DataFrame is a baseline for the larger variants: HI-Large has roughly
+# 35 times as many transactions, so it won't fit in memory as a pandas DataFrame on a typical
+# machine. The string IDs take most of the space, while categories need about a byte per row.
+#
+# No column has missing values, so cleaning won't need any imputation. Some rows are exact
+# duplicates, however:
+
+# %%
+duplicates = transactions[transactions.duplicated(keep=False)]
+print(f"Duplicate rows: {transactions.duplicated().sum():,}")
+duplicates.sort_values(list(transactions.columns))
+
+# %% [markdown]
+# There are only 9 of them, all legitimate. Each is a tiny Bitcoin payment, or an ACH payment
+# converted into Bitcoin, repeated within the same minute by the same account. Since timestamps
+# have a resolution of one minute, these can be genuine repeated transfers rather than errors,
+# and they're too few to matter, so we keep them.
+
+# %%
+assert transactions.isna().sum().sum() == 0
+assert not duplicates["is_laundering"].any()
+
+# %% [markdown]
+# ### Class imbalance
+#
+# Laundering is the class an alert triage system has to find, so we first check how much of it
+# there is compared to legitimate activity.
+
+# %%
+class_counts = (
+    transactions["is_laundering"]
+    .map({False: "Legitimate", True: "Laundering"})
+    .value_counts()
+    .rename("transactions")
+    .to_frame()
+)
+
+class_counts["share"] = class_counts["transactions"] / len(transactions)
+class_counts
+
+# %%
+laundering_rate = transactions["is_laundering"].mean()
+print(f"Laundering rate: {laundering_rate:.4%} (1 in {1 / laundering_rate:,.0f})")
+
+# %%
+fig, ax = plt.subplots(figsize=(6, 2))
+ax.barh(
+    class_counts.index,
+    class_counts["transactions"],
+    color=[LEGITIMATE_COLOR, LAUNDERING_COLOR],
+    height=0.6,
+)
+for y, (count, share) in enumerate(class_counts.itertuples(index=False)):
+    ax.text(count + 1e5, y, f"{count:,} ({share:.2%})", va="center")
+ax.set_xlim(0, 7e6)  # Leave room for the labels
+ax.xaxis.set_major_formatter(EngFormatter(sep=""))
+ax.invert_yaxis()
+ax.grid(axis="y", visible=False)
+ax.set_xlabel("Transactions")
+ax.set_title("Transactions by class")
+save_figure(fig, "eda-class-imbalance")
+plt.show()
+
+# %% [markdown]
+# Laundering is extremely rare: about 1 in every 1,000 transactions, so its bar is too short to
+# see next to the legitimate one. A model that never flags anything would be 99.9% accurate, so
+# accuracy is meaningless here. Evaluation has to use metrics that focus on the positive class,
+# such as precision and recall, and training has to deal with the imbalance, e.g., by weighting
+# the classes.
+
+# %% [markdown]
+# ### Amounts
+#
+# Amounts are in the account's own currency, and their magnitudes differ a lot between
+# currencies (a Bitcoin is worth far more than a Yen), so they can only be compared within a
+# single currency. For a currency, the paid and received amounts are always equal, so we look at
+# the paid amount:
+
+# %%
+# The two columns have different sets of categories, so they're compared as strings
+paid_in = transactions["payment_currency"].astype(str)
+received_in = transactions["receiving_currency"].astype(str)
+same_currency = paid_in == received_in
+
+amounts_equal = transactions["amount_paid"] == transactions["amount_received"]
+assert amounts_equal[same_currency].all()
+
+# %%
+medians = transactions.pivot_table(
+    index="payment_currency",
+    columns="is_laundering",
+    values="amount_paid",
+    aggfunc="median",
+    observed=True,
+)
+medians.columns = ["legitimate", "laundering"]
+medians["ratio"] = medians["laundering"] / medians["legitimate"]
+medians = medians.sort_values("ratio")
+medians
+
+# %%
+fig, ax = plt.subplots(figsize=(7, 0.3 * len(medians) + 1))
+labels = medians.index.astype(str)
+ax.hlines(labels, medians["legitimate"], medians["laundering"], color=NEUTRAL_COLOR, linewidth=1)
+for column, color, label in [
+    ("legitimate", LEGITIMATE_COLOR, "Legitimate"),
+    ("laundering", LAUNDERING_COLOR, "Laundering"),
+]:
+    ax.scatter(medians[column], labels, color=color, s=50, zorder=3, label=label)
+ax.set_xscale("log")
+ax.grid(axis="y", visible=False)
+ax.set_xlabel("Median amount paid (in the payment currency)")
+ax.set_title("Median amounts by currency and class")
+ax.legend(frameon=False, loc="lower right")
+save_figure(fig, "eda-amounts-by-currency")
+plt.show()
+
+# %% [markdown]
+# Within every currency, the median laundering transaction is larger than the median legitimate
+# one, so every line points the same way, even though the currencies' magnitudes are many orders
+# apart. US Dollar is the most common currency (about 37% of rows), so we compare the full
+# distributions there.
+
+# %%
+usd = transactions[transactions["payment_currency"] == "US Dollar"]
+usd_amounts = usd.groupby("is_laundering")["amount_paid"]
+
+# Bins of equal width on the log scale
+bins = np.geomspace(usd["amount_paid"].min(), usd["amount_paid"].max(), 60)
+names = {False: "Legitimate", True: "Laundering"}
+colors = {False: LEGITIMATE_COLOR, True: LAUNDERING_COLOR}
+
+fig, ax = plt.subplots(figsize=(7, 3.5))
+for is_laundering, amounts in usd_amounts:
+    counts, _ = np.histogram(amounts, bins)
+    label = f"{names[is_laundering]} ({len(amounts):,})"
+    ax.stairs(counts / len(amounts), bins, color=colors[is_laundering], linewidth=2, label=label)
+
+ax.set_xscale("log")
+ax.yaxis.set_major_formatter(PercentFormatter(1))
+ax.set_xlabel("Amount paid (USD)")
+ax.set_ylabel("Share of transactions")
+ax.set_title("Distribution of US Dollar amounts by class")
+ax.legend(frameon=False)
+save_figure(fig, "eda-amounts-usd")
+plt.show()
+
+# %%
+usd_amounts.describe(percentiles=[0.1, 0.5, 0.9]).round(2)
+
+# %% [markdown]
+# Both classes span many orders of magnitude, from cents to billions, so amounts must be
+# log-transformed before they're used in models that are sensitive to scale. Legitimate amounts
+# spread widely in both directions, while laundering amounts are concentrated between roughly
+# 1,000 and 20,000 USD: the median is over 6 times larger, but the 90th percentile is lower. The
+# two distributions still overlap heavily, so the amount alone won't separate the classes, and
+# the signal has to come from combining it with other features.
+
+# %% [markdown]
+# ### Cross-currency transactions
+#
+# A transaction can be paid in one currency and received in another, which implies a currency
+# exchange.
+
+# %%
+cross_currency = ~same_currency
+print(f"Cross-currency transactions: {cross_currency.sum():,} ({cross_currency.mean():.2%})")
+print(f"Laundering among them: {transactions.loc[cross_currency, 'is_laundering'].sum():,}")
+
+# %% [markdown]
+# Only about 1.4% of transactions change currency, and none of them are laundering. In this
+# simulation, laundering always stays within one currency, so a cross-currency flag is a strong
+# negative signal. It's also a property of how the data was generated rather than of real-world
+# laundering, which often uses currency exchange to obscure the trail, so a model shouldn't
+# rely on it too much.
+
+# %% [markdown]
+# ### Payment formats
+#
+# Next, we compare transaction counts and laundering rates across payment formats, currencies,
+# and banks. Each chart shows the counts next to the laundering rates, with the overall rate as
+# a dashed line.
+
+
+# %%
+def laundering_by(keys: pd.Series) -> pd.DataFrame:
+    """Count transactions and laundering per value of keys, largest first."""
+    return (
+        transactions.groupby(keys, observed=True)["is_laundering"]
+        .agg(transactions="size", laundering="sum", rate="mean")
+        .sort_values("transactions", ascending=False)
+    )
+
+
+def plot_laundering_by(stats: pd.DataFrame, title: str, name: str) -> None:
+    """Plot transaction counts and laundering rates per category, side by side."""
+    fig, (counts_ax, rate_ax) = plt.subplots(1, 2, figsize=(9, 0.3 * len(stats) + 1), sharey=True)
+    labels = stats.index.astype(str)
+
+    counts_ax.barh(labels, stats["transactions"], color=NEUTRAL_COLOR, height=0.7)
+    counts_ax.set_xlabel("Transactions")
+    counts_ax.xaxis.set_major_formatter(EngFormatter(sep=""))
+
+    rate_ax.barh(labels, stats["rate"], color=LAUNDERING_COLOR, height=0.7)
+    rate_ax.axvline(laundering_rate, color=NEUTRAL_COLOR, linestyle="--", linewidth=1)
+    rate_ax.set_xlabel("Laundering rate")
+    rate_ax.xaxis.set_major_formatter(PercentFormatter(1, decimals=2))
+
+    for ax in (counts_ax, rate_ax):
+        ax.xaxis.set_major_locator(MaxNLocator(5))
+        ax.grid(axis="y", visible=False)
+
+    counts_ax.invert_yaxis()
+    fig.suptitle(title)
+    fig.tight_layout()
+    save_figure(fig, name)
+    plt.show()
+
+
+# %%
+by_format = laundering_by(transactions["payment_format"])
+by_format
+
+# %%
+plot_laundering_by(by_format, "Transactions by payment format", "eda-payment-format")
+
+# %% [markdown]
+# Payment format is the strongest single signal so far. ACH accounts for only 12% of transactions
+# but 87% of laundering, with a rate about 7 times the overall one. Reinvestment and wire
+# transfers contain no laundering at all, and the other formats are well below the average.
+
+# %% [markdown]
+# ### Currencies
+#
+# Since laundering never changes currency, grouping by the payment currency gives the same
+# laundering counts as grouping by the receiving one.
+
+# %%
+by_currency = laundering_by(transactions["payment_currency"])
+by_currency
+
+# %%
+plot_laundering_by(by_currency, "Transactions by payment currency", "eda-currency")
+
+# %% [markdown]
+# US Dollar and Euro together cover 60% of transactions. Laundering rates are similar across
+# most currencies, close to the overall one, with a few exceptions: Saudi Riyal has about 4 times
+# the average rate, while Shekel and Bitcoin have half of it or less. Currency is a weaker signal
+# than payment format - the Riyal's 374 laundering transactions might come from just a few
+# laundering schemes rather than reflect something about the currency itself.
+
+# %% [markdown]
+# ### Banks
+#
+# There are over 30,000 bank IDs, so we look at the 15 largest by the number of transactions they
+# send and group the rest as "Other".
+
+# %%
+TOP_BANKS = 15
+
+largest_banks = transactions["from_bank"].value_counts().index[:TOP_BANKS]
+sending_bank = transactions["from_bank"].where(transactions["from_bank"].isin(largest_banks))
+sending_bank = sending_bank.fillna("Other")
+
+by_bank = laundering_by(sending_bank)
+by_bank
+
+# %%
+plot_laundering_by(
+    by_bank.drop("Other"), f"Transactions sent by the {TOP_BANKS} largest banks", "eda-banks"
+)
+
+# %% [markdown]
+# Bank `070` stands out: it sends almost 9% of all transactions, several times more than any
+# other bank, while the rest of the volume is spread thinly across thousands of small banks.
+# Laundering rates among the largest banks vary roughly between a third and one and a half times
+# the average, so no single large bank concentrates laundering. Bank IDs have too many values
+# to be used directly as a feature, but bank-level aggregates, such as a bank's size, might be.
 
 # %% [markdown]
 # ## Laundering patterns
@@ -220,10 +554,12 @@ print(f"Total: {memory.sum() / 2**20:,.1f} MB")
 # the laundering transactions into laundering attempts, each following a known typology such as
 # a fan-out or a cycle. These typologies let us later see which schemes are easy or hard to
 # detect.
+#
+# We download the file the same way as the transactions file.
 
 # %%
 patterns_path = download("HI-Small_Patterns.txt")
-print(f"{patterns_path.name}: {patterns_path.stat().st_size / 2**20:.1f} MiB")
+print(f"{patterns_path.name}: {patterns_path.stat().st_size / 2**20:.1f} MB")
 print(f"sha256: {sha256(patterns_path)}")
 
 # %% [markdown]
