@@ -49,22 +49,17 @@ Use `loguru.logger` for logging and `tqdm` for progress bars. `aml/config.py` se
 
 ### Notebooks
 
-- Name notebooks `<number>-<initials>-<description>.ipynb`, e.g. `1.0-db-initial-data-exploration.ipynb`.
-- Put reusable code in the `aml` package and import it, rather than copying it between notebooks.
-- `aml` is installed in editable mode, so code changes apply without reinstalling. Enable autoreload to pick them up without restarting the kernel:
-
-  ```python
-  %load_ext autoreload
-  %autoreload 2
-
-  from aml.config import RAW_DATA_DIR
-  ```
+- Name notebooks `<number>-<initials>-<description>.ipynb`, e.g., `1.0-db-initial-data-exploration.ipynb`.
+- Notebooks are self-contained experiments. They use third-party libraries only and never import the `aml` package, so each one shows all of its code. Copy a small helper from an earlier notebook rather than importing it.
+- Notebooks communicate through files: a later notebook reads the raw dataset or the files that earlier notebooks wrote to `data/interim`, `data/processed`, or `models`.
+- Check results with `assert` cells, e.g., expected row counts after loading.
+- Notebooks run with `notebooks/` as the working directory, so they reach project folders through relative paths such as `../data/raw`.
 
 Start Jupyter with `jupyter lab` from the activated venv, or select `.venv` as the kernel in your editor.
 
 ### Paths and configuration
 
-- Use the paths from `aml.config` (`RAW_DATA_DIR`, `MODELS_DIR`, etc.) instead of hardcoding them. They resolve relative to the project root, so they work from scripts and notebooks alike.
+- In the `aml` package, use the paths from `aml.config` (`RAW_DATA_DIR`, `MODELS_DIR`, etc.) instead of hardcoding them. They resolve relative to the project root.
 - Put secrets and machine-specific settings in `.env`. Importing `aml` loads it into `os.environ`.
 - When you add a new variable, also add it with a placeholder value to `.env.example`.
 
