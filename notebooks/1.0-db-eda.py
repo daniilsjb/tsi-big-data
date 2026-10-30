@@ -32,8 +32,11 @@
 
 # %%
 import hashlib
+import io
 import os
 from pathlib import Path
+import re
+from typing import IO
 
 import pandas as pd
 
@@ -161,11 +164,11 @@ DTYPES = {
 }
 
 
-def load_transactions(path: Path) -> pd.DataFrame:
+def load_transactions(source: Path | IO[str], has_header: bool = True) -> pd.DataFrame:
     """Load a raw AMLworld transactions CSV with snake_case columns and correct dtypes."""
     return pd.read_csv(
-        path,
-        header=0,  # Replace the duplicate header with our names
+        source,
+        header=0 if has_header else None,  # Replace the raw header (if any) with our names
         names=COLUMN_NAMES,
         dtype=DTYPES,
         parse_dates=["timestamp"],
@@ -208,3 +211,112 @@ assert all(pd.api.types.is_string_dtype(transactions[c]) for c in ID_COLUMNS)
 memory = transactions.memory_usage(deep=True)
 print(f"Total: {memory.sum() / 2**20:,.1f} MB")
 (memory / 2**20).round(1).rename("MB")
+
+
+# %% [markdown]
+# ## Laundering patterns
+#
+# Besides the per-transaction label, the dataset comes with a patterns file that groups part of
+# the laundering transactions into laundering attempts, each following a known typology such as
+# a fan-out or a cycle. These typologies let us later see which schemes are easy or hard to
+# detect.
+
+# %%
+patterns_path = download("HI-Small_Patterns.txt")
+print(f"{patterns_path.name}: {patterns_path.stat().st_size / 2**20:.1f} MiB")
+print(f"sha256: {sha256(patterns_path)}")
+
+# %% [markdown]
+# Unlike the transactions file, it isn't a CSV. Each attempt is a block of transaction rows in the
+# same format as the transactions file (without a header), between a `BEGIN` and an `END` line,
+# followed by a blank line:
+
+# %%
+with open(patterns_path) as f:
+    for _ in range(4):
+        print(f.readline(), end="")
+
+# %% [markdown]
+# The `BEGIN` line names the typology and, for most of them, a detail after the colon, such as
+# the maximum number of hops in a cycle. BIPARTITE, SCATTER-GATHER, and STACK attempts have no
+# detail.
+#
+# The parser below splits the file on blank lines into attempts. In each attempt, it reads the
+# typology from the `BEGIN` line and checks that the `END` line closes the same typology. Then it
+# passes the rows of all attempts to `load_transactions` at once, so they get the same columns and
+# dtypes as the transactions. A malformed attempt raises an error instead of being silently
+# dropped or mislabeled.
+
+# %%
+BEGIN_LINE = re.compile(r"BEGIN LAUNDERING ATTEMPT - (?P<typology>[A-Z-]+)(:\s*(?P<detail>.*))?")
+END_LINE = re.compile(r"END LAUNDERING ATTEMPT - (?P<typology>[A-Z-]+)")
+
+
+def split_attempt(block: str) -> tuple[str, str, list[str]]:
+    """Split one attempt block into its typology, typology detail, and transaction rows."""
+    first, *rows, last = block.splitlines()
+
+    begin = BEGIN_LINE.fullmatch(first)
+    if begin is None:
+        raise ValueError(f"Attempt doesn't start with a BEGIN line: {first!r}")
+
+    typology = begin["typology"]
+    end = END_LINE.fullmatch(last)
+    if end is None or end["typology"] != typology:
+        raise ValueError(f"{typology} attempt doesn't end with a matching END line: {last!r}")
+
+    return typology, begin["detail"] or "", rows
+
+
+def parse_patterns(text: str) -> pd.DataFrame:
+    """Parse the contents of a patterns file into one row per transaction, tagged with its attempt."""
+    rows = []
+    tags = []  # (attempt_id, typology, typology_detail) per row
+    for attempt_id, block in enumerate(text.strip().split("\n\n"), start=1):
+        typology, detail, attempt_rows = split_attempt(block)
+        rows += attempt_rows
+        tags += [(attempt_id, typology, detail)] * len(attempt_rows)
+
+    tags = pd.DataFrame(tags, columns=["attempt_id", "typology", "typology_detail"])
+    tags["typology"] = tags["typology"].astype("category")
+    transactions = load_transactions(io.StringIO("\n".join(rows)), has_header=False)
+    return pd.concat([tags, transactions], axis=1)
+
+
+def load_patterns(path: Path) -> pd.DataFrame:
+    """Load an AMLworld patterns file with one row per transaction, tagged with its attempt."""
+    return parse_patterns(path.read_text())
+
+
+# %%
+patterns = load_patterns(patterns_path)
+patterns.head()
+
+# %%
+patterns.info()
+
+# %% [markdown]
+# ### Sanity checks
+#
+# The parsed patterns should match the published HI-Small figures: 370 attempts covering 3,209
+# transactions, all of them labeled as laundering.
+
+# %%
+assert patterns["attempt_id"].nunique() == 370
+assert len(patterns) == 3_209
+
+attempts_per_typology = patterns.groupby("typology", observed=True)["attempt_id"].nunique()
+assert attempts_per_typology.to_dict() == {
+    "CYCLE": 54,
+    "GATHER-SCATTER": 51,
+    "BIPARTITE": 49,
+    "FAN-OUT": 48,
+    "SCATTER-GATHER": 44,
+    "STACK": 43,
+    "RANDOM": 41,
+    "FAN-IN": 40,
+}
+
+assert patterns["is_laundering"].all()
+
+assert (patterns.dtypes[COLUMN_NAMES].astype(str) == transactions.dtypes.astype(str)).all()
