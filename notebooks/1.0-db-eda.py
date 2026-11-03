@@ -65,7 +65,8 @@ plt.rcParams.update(
 
 def save_figure(fig: plt.Figure, name: str) -> None:
     """Save a figure to the reports folder as a PDF for the LaTeX reports."""
-    fig.savefig(FIGURES_DIR / f"{name}.pdf", bbox_inches="tight")
+    # Without a creation date, rerunning the notebook leaves unchanged figures byte-identical
+    fig.savefig(FIGURES_DIR / f"{name}.pdf", bbox_inches="tight", metadata={"CreationDate": None})
 
 
 # %% [markdown]
