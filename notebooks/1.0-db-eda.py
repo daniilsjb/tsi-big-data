@@ -646,7 +646,8 @@ assert tail_laundering == 655
 # %%
 def accounts(rows: pd.DataFrame, side: str) -> pd.MultiIndex:
     """Return the (bank, account) pairs on one side ('from' or 'to') of the transactions."""
-    return pd.MultiIndex.from_frame(rows[[f"{side}_bank", f"{side}_account"]])
+    columns = [f"{side}_bank", f"{side}_account"]
+    return pd.MultiIndex.from_frame(rows[columns], names=["bank", "account"])
 
 
 laundering_rows = transactions[transactions["is_laundering"]]
@@ -785,6 +786,281 @@ midnight
 
 # %%
 del day, primary, hour
+
+# %% [markdown]
+# ## Transaction network
+#
+# Laundering schemes move money through several accounts, e.g., gathering it from many sources
+# (fan-in), spreading it out to many destinations (fan-out), or passing it around a cycle. How
+# accounts connect can therefore reveal laundering that no single transaction shows. In this
+# section, we treat the transactions as a directed network: each account is a node, and each
+# transaction is an edge from the sender to the receiver. We compare accounts involved in
+# laundering, i.e., on either side of at least one laundering transaction, with the rest.
+#
+# ### Accounts
+#
+# Account IDs are unique only within a bank, and a few of them appear at more than one bank:
+
+# %%
+senders, receivers = accounts(transactions, "from"), accounts(transactions, "to")
+
+# Number every (bank, account) pair, so both sides of a transaction share the same numbering
+account_ids, account_index = senders.append(receivers).factorize()
+account_index.names = senders.names  # factorize drops the level names
+sender_id, receiver_id = account_ids[: len(transactions)], account_ids[len(transactions) :]
+
+banks_per_id = account_index.to_frame(index=False).groupby("account")["bank"].unique()
+shared_ids = banks_per_id[banks_per_id.map(len) > 1]
+shared_ids
+
+# %% [markdown]
+# Each of these IDs belongs to two different accounts at two different banks, so counting IDs
+# alone would merge their activity. We therefore identify an account by its (bank, account ID)
+# pair throughout. With that, we count the accounts and banks that send transactions, receive
+# them, or both:
+
+
+# %%
+def count_roles(
+    sending: np.ndarray | pd.Series, receiving: np.ndarray | pd.Series
+) -> dict[str, int]:
+    """Count the distinct values that send, receive, do both, and appear at all."""
+    sending, receiving = set(pd.unique(sending)), set(pd.unique(receiving))
+    return {
+        "senders": len(sending),
+        "receivers": len(receiving),
+        "both": len(sending & receiving),
+        "total": len(sending | receiving),
+    }
+
+
+pd.DataFrame(
+    {
+        "accounts": count_roles(sender_id, receiver_id),
+        "banks": count_roles(transactions["from_bank"], transactions["to_bank"]),
+    }
+)
+
+# %%
+assert len(shared_ids) == 8
+assert len(account_index) == 515_088
+assert pd.concat([transactions["from_account"], transactions["to_account"]]).nunique() == 515_080
+
+# %% [markdown]
+# The dataset's [paper](https://arxiv.org/abs/2306.16424) (Altman et al., 2023) reports 515K bank
+# accounts for HI-Small, which matches. The 8 shared IDs disappear in that rounding, so it doesn't
+# tell whether the paper counts pairs or IDs.
+#
+# Most accounts both send and receive. Every bank sends transactions, but only about half of them
+# receive any.
+
+# %% [markdown]
+# ### Self-transfers
+#
+# A self-transfer has the same account on both sides:
+
+# %%
+self_transfer = pd.Series(sender_id == receiver_id, index=transactions.index)
+self_transfers = transactions[self_transfer]
+print(f"Self-transfers: {len(self_transfers):,} ({self_transfer.mean():.1%} of all)")
+print(f"Laundering among them: {self_transfers['is_laundering'].sum():,}")
+
+# %%
+assert len(self_transfers) == 591_212
+
+# %% [markdown]
+# Their payment formats show what they are:
+
+# %%
+self_by_format = self_transfers.groupby("payment_format", observed=True)["is_laundering"].agg(
+    self_transfers="size", laundering="sum"
+)
+self_by_format["share_of_self_transfers"] = self_by_format["self_transfers"] / len(self_transfers)
+self_by_format["share_of_format"] = self_by_format["self_transfers"] / by_format["transactions"]
+self_by_format.sort_values("self_transfers", ascending=False).round(4)
+
+# %% [markdown]
+# Reinvestment consists entirely of self-transfers and makes up 81% of them. Most of the rest are
+# ACH and Bitcoin, which are self-transfers in 12% and 18% of cases, while the other formats almost
+# never are. Only 11 self-transfers are laundering, all of them ACH. Since ACH carries most of the
+# laundering, we compare its self-transfers with its other transactions:
+
+# %%
+ach = transactions["payment_format"] == "ACH"
+transactions[ach].groupby(self_transfer[ach].rename("self_transfer"))["is_laundering"].agg(
+    transactions="size", laundering="sum", rate="mean"
+)
+
+# %% [markdown]
+# Even within ACH, self-transfers are laundering over 50 times less often than other transactions,
+# so a self-transfer flag adds information beyond the payment format. Self-transfers also matter
+# when counting counterparties below: an account isn't its own counterparty, so they're left out.
+
+# %% [markdown]
+# ### Cross-bank and cross-currency transactions
+#
+# A transaction can also move money from one bank to another. Self-transfers always stay within
+# one bank, so we split the transactions into three routes: self-transfers, transfers to another
+# account at the same bank, and transfers to another bank:
+
+# %%
+cross_bank = transactions["from_bank"] != transactions["to_bank"]
+route = pd.Series(
+    np.select([self_transfer, ~cross_bank], ["self-transfer", "same bank"], "other bank"),
+    index=transactions.index,
+    name="route",
+)
+
+by_route = laundering_by(route)
+by_route["share_of_transactions"] = by_route["transactions"] / len(transactions)
+by_route["share_of_laundering"] = by_route["laundering"] / by_route["laundering"].sum()
+by_route
+
+# %% [markdown]
+# Cross-bank transactions are the norm, 86% of all, and carry 98% of the laundering. That's mostly
+# because the transactions within a bank are largely self-transfers, which are rarely laundering.
+# Compared with transfers to another account at the same bank, crossing banks raises the
+# laundering rate by only about a quarter, so it's a weak signal on its own.
+#
+# Cross-currency transactions, which contain no laundering (see above), are spread over the routes
+# very differently:
+
+# %%
+print(f"Cross-currency transactions: {cross_currency.mean():.2%} of all")
+print(f"Laundering rate: {transactions.loc[cross_currency, 'is_laundering'].mean():.2%}")
+route[cross_currency].value_counts(normalize=True)
+
+# %%
+assert not (cross_bank & cross_currency).any()
+
+# %% [markdown]
+# None of them crosses banks, and 97% are self-transfers: in this simulation, exchanging currency
+# mostly means an account converting its own money.
+
+# %% [markdown]
+# ### Counterparties per account
+#
+# The number of distinct accounts an account sends money to or receives it from is the simplest
+# description of its place in the network. Fan-in and fan-out schemes should show up as accounts
+# with many incoming or outgoing counterparties. We count each pair of different accounts once,
+# however many transactions it carries:
+
+# %%
+# One link per (sender, receiver) pair of different accounts
+links = pd.DataFrame({"sender": sender_id, "receiver": receiver_id})
+links = links[links["sender"] != links["receiver"]].drop_duplicates()
+
+account_table = pd.DataFrame(
+    {
+        "in_counterparties": np.bincount(links["receiver"], minlength=len(account_index)),
+        "out_counterparties": np.bincount(links["sender"], minlength=len(account_index)),
+        "involved_in_laundering": account_index.isin(launderers),
+    },
+    index=account_index,
+)
+account_table.head()
+
+# %%
+involvement_names = {False: "Other", True: "Involved in laundering"}
+involvement = account_table["involved_in_laundering"].map(involvement_names)
+counterparty_columns = ["in_counterparties", "out_counterparties"]
+account_table.groupby(involvement)[counterparty_columns].describe(
+    percentiles=[0.5, 0.9, 0.99]
+).T.round(2)
+
+# %% [markdown]
+# Only 6,357 accounts, about 1.2%, are involved in laundering. Some accounts have no counterparties
+# at all, because they only make self-transfers:
+
+# %%
+only_self = (account_table[counterparty_columns] == 0).all(axis=1)
+print(f"Accounts with only self-transfers: {only_self.sum():,} ({only_self.mean():.1%})")
+print(f"Involved in laundering: {account_table.loc[only_self, 'involved_in_laundering'].sum()}")
+
+# %%
+assert account_table["involved_in_laundering"].sum() == 6_357
+assert not account_table.loc[only_self, "involved_in_laundering"].any()
+
+# %% [markdown]
+# Almost a fifth of all accounts only transact with themselves, and none of them is involved in
+# laundering.
+#
+# The two groups differ in size by a factor of 80, and the counts span four orders of magnitude, so
+# instead of a histogram, the chart shows, for each count x, the share of accounts with at least x
+# counterparties. Both axes are logarithmic, which stretches out the long tails. Zero can't be
+# drawn on a log scale, so each curve starts at the share of accounts with at least one
+# counterparty in that direction.
+
+
+# %%
+def share_at_least(counts: pd.Series) -> pd.Series:
+    """For each positive value x in counts, the share of counts that are at least x."""
+    frequencies = counts[counts > 0].value_counts().sort_index()
+    return frequencies[::-1].cumsum()[::-1] / len(counts)
+
+
+fig, axes = plt.subplots(1, 2, figsize=(9, 3.5), sharey=True)
+for ax, column, direction in zip(axes, counterparty_columns, ["Incoming", "Outgoing"]):
+    for involved, group in account_table.groupby("involved_in_laundering"):
+        shares = share_at_least(group[column])
+        label = f"{involvement_names[involved]} ({len(group):,})"
+        # The share holds from just after the previous count up to and including this one
+        ax.step(
+            shares.index, shares, where="pre", color=colors[involved], linewidth=2, label=label
+        )
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+    ax.xaxis.set_major_formatter(EngFormatter(sep=""))
+    ax.set_xlabel(f"{direction} counterparties")
+
+axes[0].yaxis.set_major_formatter(lambda y, _: f"{y * 100:g}%")
+axes[0].set_ylabel("Share of accounts with at least x")
+axes[1].legend(frameon=False)
+fig.suptitle("Counterparties per account")
+fig.tight_layout()
+save_figure(fig, "eda-counterparties")
+plt.show()
+
+# %% [markdown]
+# Most accounts deal with very few others: the median is one counterparty in each direction, and
+# no account outside laundering has 100 or more. Accounts involved in laundering have more
+# counterparties at every level, especially incoming ones: 89% receive from at least one other
+# account, against 55% of the rest, and the top 1% receive from at least 28, against 6. This is the
+# fan-in of the schemes, gathering money from many sources.
+#
+# Outgoing counterparties differ less, except for the flat stretch in the laundering curve: a
+# handful of accounts send to hundreds or thousands of others, far beyond any other account. We
+# call accounts with at least 100 outgoing counterparties hubs:
+
+# %%
+is_hub = account_table["out_counterparties"].to_numpy() >= 100
+hubs = account_table[is_hub]
+sent_by_hub = is_hub[sender_id]  # Account numbers are row positions in account_table
+print(f"Hubs: {len(hubs)}, all involved in laundering: {hubs['involved_in_laundering'].all()}")
+print(f"Banks: {hubs.index.get_level_values('bank').unique().tolist()}")
+print(f"Transactions sent: {sent_by_hub.sum():,} ({sent_by_hub.mean():.1%} of all)")
+print(f"Laundering rate: {transactions.loc[sent_by_hub, 'is_laundering'].mean():.3%}")
+hubs.sort_values("out_counterparties", ascending=False)
+
+# %%
+assert len(hubs) == 15
+assert np.array_equal(sent_by_hub, transactions["from_bank"] == "070")
+
+# %% [markdown]
+# All 15 hubs belong to bank `070`, and they send every one of its transactions, so they're the
+# reason it stood out in the banks section. They send so many transactions that a few hundred of
+# them are laundering, which makes them involved in laundering. Their laundering rate, 0.14%, is
+# somewhat above the overall 0.10%, so their extreme counts mostly reflect their volume.
+#
+# For feature engineering, the counts of incoming and outgoing counterparties of a transaction's
+# sender and receiver are promising features, with fan-in the stronger signal. They're heavy-tailed,
+# so linear models need them log-transformed, which also tames the hubs' extreme values. Like any
+# account feature, they must be computed from past transactions only. Among per-transaction flags,
+# a self-transfer flag is a cheap and strong negative signal, while crossing banks adds little
+# beyond it.
+
+# %%
+del senders, receivers, links, self_transfers
 
 # %% [markdown]
 # ## Laundering patterns
