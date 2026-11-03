@@ -104,7 +104,7 @@ def sha256(path: Path, chunk: int = 1 << 20) -> str:
 # The transactions file is the core of the dataset. It contains every transfer in the simulation,
 # with a label saying whether it's part of a laundering scheme. In this section, we load it with
 # the correct types, describe its structure and quality, and look at how laundering is distributed
-# across classes, amounts, currencies, payment formats, and banks.
+# across classes, amounts, currencies, payment formats, banks, and time.
 #
 # ### Loading the raw file
 #
@@ -423,7 +423,7 @@ usd_amounts.describe(percentiles=[0.1, 0.5, 0.9]).round(2)
 # Both classes span many orders of magnitude, from cents to billions, so amounts must be
 # log-transformed before they're used in models that are sensitive to scale. Legitimate amounts
 # spread widely in both directions, while laundering amounts are concentrated between roughly
-# 1,000 and 20,000 USD: the median is over 6 times larger, but the 90th percentile is lower. The
+# 600 and 20,000 USD: the median is over 6 times larger, but the 90th percentile is lower. The
 # two distributions still overlap heavily, so the amount alone won't separate the classes, and
 # the signal has to come from combining it with other features.
 
@@ -549,6 +549,244 @@ plot_laundering_by(
 # to be used directly as a feature, but bank-level aggregates, such as a bank's size, might be.
 
 # %% [markdown]
+# ### Daily activity
+#
+# The transactions span 18 days, from September 1 to 18, 2022. We count transactions and
+# laundering per day:
+
+# %%
+day = transactions["timestamp"].dt.normalize().rename("day")
+by_day = laundering_by(day).sort_index()
+by_day["weekday"] = by_day.index.day_name()
+by_day
+
+# %%
+assert by_day["transactions"].sum() == len(transactions)
+assert by_day["laundering"].sum() == transactions["is_laundering"].sum()
+
+# %% [markdown]
+# Volume drops sharply after day 10, so we split the data into the primary period, days 1-10, and
+# the tail, days 11-18:
+
+# %%
+TAIL_START = pd.Timestamp("2022-09-11")
+in_tail = transactions["timestamp"] >= TAIL_START
+
+tail = transactions[in_tail]
+primary = transactions[~in_tail]
+
+# %%
+HALF_DAY = pd.Timedelta(hours=12)
+
+fig, ax = plt.subplots(figsize=(8, 3.5))
+legitimate_per_day = by_day["transactions"] - by_day["laundering"]
+ax.plot(by_day.index, legitimate_per_day, color=LEGITIMATE_COLOR, marker="o", label="Legitimate")
+ax.plot(by_day.index, by_day["laundering"], color=LAUNDERING_COLOR, marker="o", label="Laundering")
+ax.set_yscale("log")
+ax.yaxis.set_major_formatter(EngFormatter(sep=""))
+ax.set_ylabel("Transactions")
+ax.legend(frameon=False, loc="lower left")
+
+ax.set_xticks(by_day.index, [f"{d.day}\n{d:%a}" for d in by_day.index])
+ax.set_xlim(by_day.index[0] - HALF_DAY, by_day.index[-1] + HALF_DAY)
+ax.set_xlabel("Day of September 2022")
+ax.axvspan(TAIL_START - HALF_DAY, by_day.index[-1] + HALF_DAY, color="#f1f0ec", zorder=0)
+ax.text(TAIL_START, 0.9, "Days 11-18", va="center", transform=ax.get_xaxis_transform())
+
+ax.set_title("Transactions by day and class")
+save_figure(fig, "eda-daily-activity")
+plt.show()
+
+# %% [markdown]
+# The two periods look very different:
+#
+# - **Days 1-10** hold almost all of the volume. Legitimate activity drops on weekends: about 480
+#   thousand transactions a day from Monday to Thursday, more on Fridays, and about 210 thousand
+#   on Saturdays and Sundays. Day 1 is an outlier with 1.1 million transactions, which the hour
+#   of day partly explains below.
+# - **Days 11-18** (shaded) are a tail where normal activity has stopped. Volume collapses from
+#   hundreds of thousands of transactions a day to a few hundred and then a few dozen, while more
+#   than half of what remains is laundering.
+#
+# Laundering dips far less on weekends, so its rate roughly doubles there. With each weekday
+# appearing only once or twice, that's at most a hint for a weekend flag.
+
+# %% [markdown]
+# ### The day 11-18 tail
+#
+# The tail holds very few transactions, but a large share of the laundering:
+
+# %%
+tail_laundering = tail["is_laundering"].sum()
+total_laundering = transactions["is_laundering"].sum()
+print(f"Transactions: {len(tail):,} ({len(tail) / len(transactions):.3%} of all)")
+print(f"Laundering: {tail_laundering:,} ({tail_laundering / len(tail):.1%} of the tail)")
+print(f"Share of all laundering: {tail_laundering / total_laundering:.1%}")
+print(f"Paid by ACH: {(tail['payment_format'] == 'ACH').mean():.0%}")
+print(f"Laundering rate on days 1-10: {primary['is_laundering'].mean():.3%}")
+
+# %%
+assert len(tail) == 1_108
+assert tail_laundering == 655
+
+# %% [markdown]
+# The dataset's creator explains the tail in a
+# [Kaggle discussion](https://www.kaggle.com/datasets/ealtman2019/ibm-transactions-for-anti-money-laundering-aml/discussion/427517):
+# the small datasets "contain only 10 days of 'real' data, from September 1 - 10, 2022", and
+# the later transactions exist "because some laundering patterns take multiple days to play
+# out". The data card likewise calls September 1-10 the "primary" period, and the dataset's
+# [paper](https://arxiv.org/abs/2306.16424) lists HI-Small as spanning 10 days. The laundering
+# patterns section confirms this.
+#
+# The same reply says the extra days "have no legitimate transactions", but 453 tail
+# transactions are labeled legitimate. Compared with the legitimate transactions on days 1-10,
+# they don't look like ordinary activity:
+
+
+# %%
+def accounts(rows: pd.DataFrame, side: str) -> pd.MultiIndex:
+    """Return the (bank, account) pairs on one side ('from' or 'to') of the transactions."""
+    return pd.MultiIndex.from_frame(rows[[f"{side}_bank", f"{side}_account"]])
+
+
+laundering_rows = transactions[transactions["is_laundering"]]
+launderers = accounts(laundering_rows, "from").union(accounts(laundering_rows, "to"))
+
+
+def profile(rows: pd.DataFrame) -> dict[str, float]:
+    """Describe who sends and receives the legitimate transactions among rows."""
+    legitimate = rows[~rows["is_laundering"]]
+    sender, receiver = accounts(legitimate, "from"), accounts(legitimate, "to")
+    return {
+        "between launderers": (sender.isin(launderers) & receiver.isin(launderers)).mean(),
+        "self-transfers": (sender == receiver).mean(),
+    }
+
+
+legitimate_profiles = pd.DataFrame({"days 1-10": profile(primary), "days 11-18": profile(tail)})
+legitimate_profiles.round(3)
+
+# %%
+assert legitimate_profiles.loc["between launderers", "days 11-18"] == 1
+
+# %% [markdown]
+# All of them are between accounts involved in laundering, and most are self-transfers, unlike on
+# days 1-10. They're most likely unlabeled by-products of the schemes, so the whole tail belongs
+# to laundering rather than normal activity, which causes three problems:
+#
+# - **Label leakage:** 59% of tail transactions are laundering, against 0.09% on days 1-10, so any
+#   feature encoding the absolute date leaks the label.
+# - **Skewed aggregates:** the tail holds 13% of all laundering, all of it ACH, inflating the
+#   rates of whatever groups it falls into.
+# - **Optimistic evaluation:** a chronological split puts it in the test set, where its
+#   laundering is easy to spot.
+#
+# The skew on the earlier results is small, though:
+
+
+# %%
+def headline(rows: pd.DataFrame) -> dict[str, float]:
+    """Recompute the results of the earlier sections that the tail could shift."""
+    rate = rows["is_laundering"].mean()
+    laundering = rows[rows["is_laundering"]]
+    riyal = rows[rows["payment_currency"] == "Saudi Riyal"]
+    return {
+        "laundering rate (1 in N)": 1 / rate,
+        "ACH share of laundering": (laundering["payment_format"] == "ACH").mean(),
+        "Saudi Riyal laundering": riyal["is_laundering"].sum(),
+        "Saudi Riyal rate / overall": riyal["is_laundering"].mean() / rate,
+    }
+
+
+pd.DataFrame({"all days": headline(transactions), "days 1-10": headline(primary)}).round(2)
+
+# %% [markdown]
+# None of the earlier conclusions change.
+#
+# Evaluation is affected more. The 60/20/20 split by time that the data card recommends and the
+# paper uses puts the whole tail in the test set:
+
+# %%
+# The last 20% of transactions starts at the 80th percentile of the timestamps
+test_start = transactions["timestamp"].quantile(0.8)
+in_test = transactions["timestamp"] >= test_start
+
+test_laundering = transactions.loc[in_test, "is_laundering"].sum()
+test_tail_laundering = transactions.loc[in_test & in_tail, "is_laundering"].sum()
+print(f"Test set starts: {test_start}")
+print(f"Laundering in the test set: {test_laundering:,}")
+print(f"In the tail: {test_tail_laundering:,} ({test_tail_laundering / test_laundering:.0%})")
+
+# %% [markdown]
+# Over a third of the test positives are easy-to-spot tail transactions, so scores on this split
+# are optimistic. In the discussion, the creator advises leaving the extra days out and testing
+# on the last primary day instead.
+#
+# We recommend following that advice: train and evaluate the models on days 1-10 only, with
+# chronological splits, and never use the absolute date as a feature. This has two costs. Scores
+# aren't directly comparable with published benchmarks, so it's worth also reporting them on the
+# 60/20/20 split, marked as optimistic. And schemes still running after day 10 are cut short, as
+# the laundering patterns section shows. The hour-of-day analysis below also uses days 1-10.
+
+# %% [markdown]
+# ### Hour of day
+#
+# Finally, we compare how each class spreads its transactions across the hours of days 1-10,
+# with the tail shown separately:
+
+# %%
+hour = primary["timestamp"].dt.hour.rename("hour")
+by_hour = pd.DataFrame(
+    {
+        "legitimate": hour[~primary["is_laundering"]].value_counts(normalize=True),
+        "laundering": hour[primary["is_laundering"]].value_counts(normalize=True),
+        "rate": primary.groupby(hour)["is_laundering"].mean(),
+        "tail": tail["timestamp"].dt.hour.rename("hour").value_counts(normalize=True),
+    }
+).sort_index()
+by_hour
+
+# %%
+fig, ax = plt.subplots(figsize=(8, 3.5))
+ax.plot(by_hour["legitimate"], color=LEGITIMATE_COLOR, label="Legitimate, days 1-10")
+ax.plot(by_hour["laundering"], color=LAUNDERING_COLOR, label="Laundering, days 1-10")
+ax.plot(by_hour["tail"], color=NEUTRAL_COLOR, linestyle="--", label="All, days 11-18")
+ax.yaxis.set_major_formatter(PercentFormatter(1, decimals=0))
+ax.set_ylabel("Share of transactions")
+ax.set_xticks(range(0, 24, 2))
+ax.set_xlabel("Hour of day")
+ax.legend(frameon=False)
+ax.set_title("Transactions by hour of day and class")
+save_figure(fig, "eda-hour-of-day")
+plt.show()
+
+# %% [markdown]
+# Legitimate transactions are spread evenly across the hours, except for a midnight spike about
+# three times the size of any other hour. Most of it comes from day 1:
+
+# %%
+midnight = (
+    (hour == 0)
+    .groupby(day[~in_tail])
+    .agg(transactions="size", at_midnight="sum", share_at_midnight="mean")
+)
+midnight["outside_midnight"] = midnight["transactions"] - midnight["at_midnight"]
+midnight
+
+# %% [markdown]
+# Almost a third of day 1's transactions fall at midnight. Even outside midnight, though, days 1
+# and 2 exceed the same weekdays a week later, so the simulation seems to take a day or two to
+# settle. The other days put 6-11% of their volume at midnight, against 4% for an even spread.
+#
+# Laundering, by contrast, peaks around midday and dips at night: outside the midnight burst, its
+# rate ranges from about 0.06% to 0.15%. That's a moderate signal, but partly an artifact, like
+# the cross-currency flag: real payments aren't this flat across the day. The tail follows the
+# laundering curve, only more sharply.
+
+# %%
+del day, primary, hour
+
+# %% [markdown]
 # ## Laundering patterns
 #
 # Besides the per-transaction label, the dataset comes with a patterns file that groups part of
@@ -657,3 +895,51 @@ assert attempts_per_typology.to_dict() == {
 assert patterns["is_laundering"].all()
 
 assert (patterns.dtypes[COLUMN_NAMES].astype(str) == transactions.dtypes.astype(str)).all()
+
+# %% [markdown]
+# ### Attempts running past day 10
+#
+# The patterns file lets us check the creator's explanation of the tail. Every laundering
+# transaction in the tail belongs to one of the attempts:
+
+# %%
+tail_in_patterns = tail[tail["is_laundering"]].merge(
+    patterns[COLUMN_NAMES].drop_duplicates(), how="left", indicator=True
+)
+tail_in_patterns["_merge"].value_counts()
+
+# %%
+assert (tail_in_patterns["_merge"] == "both").all()
+
+# %% [markdown]
+# Attempts can run over several days, and those still running at the end of day 10 continue
+# into the tail:
+
+# %%
+attempts = patterns.groupby("attempt_id").agg(
+    typology=("typology", "first"),
+    start=("timestamp", "min"),
+    end=("timestamp", "max"),
+)
+attempts["duration_days"] = (attempts["end"] - attempts["start"]) / pd.Timedelta(days=1)
+attempts["reaches_tail"] = attempts["end"] >= TAIL_START
+
+print(f"Median duration: {attempts['duration_days'].median():.1f} days")
+print(f"Longest duration: {attempts['duration_days'].max():.1f} days")
+print(f"Attempts reaching the tail: {attempts['reaches_tail'].sum()} of {len(attempts)}")
+print(f"Attempts starting in the tail: {(attempts['start'] >= TAIL_START).sum()}")
+
+# %%
+attempts.groupby("typology", observed=True).agg(
+    attempts=("reaches_tail", "size"),
+    reaching_tail=("reaches_tail", "sum"),
+    median_duration_days=("duration_days", "median"),
+).sort_values("median_duration_days", ascending=False).round(2)
+
+# %% [markdown]
+# Attempts take about 3 days in the median and up to 8, so 109 of the 370 attempts run past
+# day 10, while only 7 start after it. This confirms the explanation: the tail is mostly the end
+# of schemes started earlier.
+#
+# Restricting the models to days 1-10 cuts these attempts short. Gather-scatter, the longest
+# typology, is hit hardest, with 27 of its 51 attempts reaching the tail.
