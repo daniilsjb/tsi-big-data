@@ -40,6 +40,7 @@ from typing import IO
 
 import matplotlib.pyplot as plt
 from matplotlib.ticker import EngFormatter, MaxNLocator, PercentFormatter
+import networkx as nx
 import numpy as np
 import pandas as pd
 
@@ -49,6 +50,7 @@ FIGURES_DIR = Path("../reports/figures")
 # Laundering and legitimate transactions keep the same colors in every chart
 LEGITIMATE_COLOR = "#2a78d6"
 LAUNDERING_COLOR = "#eb6834"
+UNTYPED_LAUNDERING_COLOR = "#1baf7a"  # Laundering outside the labeled patterns
 NEUTRAL_COLOR = "#52514e"
 
 plt.rcParams.update(
@@ -518,7 +520,8 @@ plot_laundering_by(by_currency, "Transactions by payment currency", "eda-currenc
 # most currencies, close to the overall one, with a few exceptions: Saudi Riyal has about 4 times
 # the average rate, while Shekel and Bitcoin have half of it or less. Currency is a weaker signal
 # than payment format - the Riyal's 374 laundering transactions might come from just a few
-# laundering schemes rather than reflect something about the currency itself.
+# laundering schemes rather than reflect something about the currency itself. The laundering
+# patterns section checks this.
 
 # %% [markdown]
 # ### Banks
@@ -1089,8 +1092,7 @@ with open(patterns_path) as f:
 
 # %% [markdown]
 # The `BEGIN` line names the typology and, for most of them, a detail after the colon, such as
-# the maximum number of hops in a cycle. BIPARTITE, SCATTER-GATHER, and STACK attempts have no
-# detail.
+# `Max 2 hops` for a cycle. BIPARTITE, SCATTER-GATHER, and STACK attempts have no detail.
 #
 # The parser below splits the file on blank lines into attempts. In each attempt, it reads the
 # typology from the `BEGIN` line and checks that the `END` line closes the same typology. Then it
@@ -1173,30 +1175,289 @@ assert patterns["is_laundering"].all()
 assert (patterns.dtypes[COLUMN_NAMES].astype(str) == transactions.dtypes.astype(str)).all()
 
 # %% [markdown]
+# ### Typologies
+#
+# For each typology, we count its attempts and transactions, and the share of all laundering
+# transactions it accounts for:
+
+# %%
+by_typology = patterns.groupby("typology", observed=True).agg(
+    attempts=("attempt_id", "nunique"),
+    transactions=("attempt_id", "size"),
+)
+by_typology["share_of_laundering"] = by_typology["transactions"] / total_laundering
+by_typology = by_typology.sort_values("transactions", ascending=False)
+by_typology.round(3)
+
+# %%
+fig, axes = plt.subplots(1, 2, figsize=(8, 3), sharey=True)
+labels = by_typology.index.astype(str)
+for ax, column in zip(axes, ["attempts", "transactions"]):
+    ax.barh(labels, by_typology[column], color=LAUNDERING_COLOR, height=0.7)
+    ax.set_xlabel(column.capitalize())
+    ax.grid(axis="y", visible=False)
+axes[0].invert_yaxis()
+fig.suptitle("Laundering attempts and transactions by typology")
+fig.tight_layout()
+save_figure(fig, "eda-typologies")
+plt.show()
+
+# %% [markdown]
+# Each typology has between 40 and 54 attempts, but the transactions they contribute vary much
+# more. Gather-scatter and scatter-gather contribute over 600 each, 14% and 12% of all laundering,
+# while random contributes 191, under 4%. Cycle has the most attempts but only the sixth most
+# transactions. Together, the typologies cover 62% of the laundering transactions. The differences
+# come from the size of the attempts.
+
+# %% [markdown]
+# ### Attempt sizes
+#
+# An attempt's size is the number of transactions in it:
+
+# %%
+attempts = patterns.groupby("attempt_id").agg(
+    typology=("typology", "first"),
+    typology_detail=("typology_detail", "first"),
+    transactions=("typology", "size"),
+    start=("timestamp", "min"),
+    end=("timestamp", "max"),
+)
+sizes_by_typology = attempts.groupby("typology", observed=True)["transactions"]
+sizes_by_typology.describe().reindex(by_typology.index).round(1)
+
+# %%
+all_sizes = range(1, attempts["transactions"].max() + 1)
+
+fig, axes = plt.subplots(len(by_typology), 1, figsize=(8, 6), sharex=True, sharey=True)
+for ax, typology in zip(axes, by_typology.index):
+    sizes = sizes_by_typology.get_group(typology)
+    counts = sizes.value_counts().reindex(all_sizes, fill_value=0)
+    ax.bar(counts.index, counts, color=LAUNDERING_COLOR, width=0.8)
+    ax.axvline(sizes.median(), color=NEUTRAL_COLOR, linestyle="--", linewidth=1)
+    ax.text(0.99, 0.8, typology, transform=ax.transAxes, ha="right", fontsize=9)
+    ax.grid(axis="x", visible=False)
+    ax.set_yticks([0, 10])
+axes[-1].set_xticks([1, *range(4, all_sizes[-1] + 1, 4)])
+axes[-1].set_xlabel("Transactions per attempt")
+fig.supylabel("Attempts")
+fig.suptitle("Number of attempts of each size, by typology (dashed line: median)")
+fig.tight_layout()
+save_figure(fig, "eda-attempt-sizes")
+plt.show()
+
+# %% [markdown]
+# Sizes range from 1 to 32 transactions. Gather-scatter, scatter-gather, and stack attempts have
+# 10-14 transactions in the median and up to about 30, while the other typologies have 3-8 and at
+# most 16. Within each typology, sizes spread widely instead of clustering around a typical value.
+#
+# The typology details describe the size too. Despite the "Max" in them, their numbers are exact:
+# in fan-in, fan-out, cycle, and random attempts, the number equals the attempt's transactions,
+# e.g., every `Max 2 hops` cycle has exactly two. In gather-scatter attempts, it describes only
+# the gather half: the number of accounts paying into the central account. To check this, we count
+# each account's counterparties within its attempt, leaving out self-transfers as in the network
+# section:
+
+# %%
+# Each pair of accounts appears at most once per attempt, so rows count counterparties
+pair_columns = ["attempt_id", *ID_COLUMNS]
+assert not patterns.duplicated(pair_columns).any()
+
+self_transfer_in_patterns = accounts(patterns, "from") == accounts(patterns, "to")
+
+
+def most_counterparties(side: str) -> pd.Series:
+    """Count the most counterparties of any account per attempt, on one side ('from' or 'to')."""
+    columns = ["attempt_id", f"{side}_bank", f"{side}_account"]
+    per_account = patterns[~self_transfer_in_patterns].groupby(columns).size()
+    return per_account.groupby("attempt_id").max().reindex(attempts.index, fill_value=0)
+
+
+attempts["most_in_counterparties"] = most_counterparties("to")
+attempts["most_out_counterparties"] = most_counterparties("from")
+
+detail_number = attempts["typology_detail"].str.extract(r"(\d+)", expand=False).astype(float)
+with_detail = attempts["typology"].isin(["CYCLE", "FAN-IN", "FAN-OUT", "GATHER-SCATTER", "RANDOM"])
+assert (detail_number.notna() == with_detail).all()
+
+is_gather_scatter = attempts["typology"] == "GATHER-SCATTER"
+expected = attempts["transactions"].where(~is_gather_scatter, attempts["most_in_counterparties"])
+assert (detail_number == expected)[with_detail].all()
+
+# %% [markdown]
+# The tall bars at sizes 1 and 2 hint that many attempts are also too small to show the shape
+# their typology names. We count the attempts with a single transaction, and those involving at
+# most two accounts:
+
+# %%
+# Every account in each attempt, on either side of its transactions
+attempt_accounts = pd.concat(
+    [
+        patterns[["attempt_id", f"{side}_bank", f"{side}_account"]].set_axis(
+            ["attempt_id", "bank", "account"], axis=1
+        )
+        for side in ["from", "to"]
+    ]
+).drop_duplicates()
+attempts["accounts"] = attempt_accounts.groupby("attempt_id").size()
+
+small_attempts = (
+    attempts.assign(
+        one_transaction=attempts["transactions"] == 1,
+        two_accounts=attempts["accounts"] <= 2,
+    )
+    .groupby("typology", observed=True)[["one_transaction", "two_accounts"]]
+    .sum()
+    .reindex(by_typology.index)
+)
+two_account_attempts = small_attempts["two_accounts"].sum()
+print(f"Attempts with at most two accounts: {two_account_attempts} of {len(attempts)}")
+small_attempts
+
+# %% [markdown]
+# About a quarter of the attempts involve only two accounts. In bipartite, fan-in, fan-out, and
+# random attempts, these are single transactions, which look like any other transfer. In the other
+# typologies, they're two transactions between the same two accounts, mostly a payment and its
+# return. Neither shows the typology's shape, so detecting these attempts has to rely on the
+# transactions themselves, e.g., their amounts and timing, rather than on the network around them.
+
+# %% [markdown]
+# ### What attempts look like
+#
+# To see the typologies' shapes, we draw one attempt of each as a directed graph: accounts, as
+# (bank, account ID) pairs, are the nodes, and transactions are the edges. For each typology, we
+# pick an attempt of median size. For example, the cycle drawn below consists of these
+# transactions:
+
+# %%
+# An attempt of median size in each typology, the first one if there are several
+examples = sizes_by_typology.apply(lambda sizes: (sizes - sizes.median()).abs().idxmin())
+patterns.loc[patterns["attempt_id"] == examples["CYCLE"], COLUMN_NAMES]
+
+
+# %%
+def attempt_graph(attempt_id: int) -> nx.DiGraph:
+    """Build an attempt's directed graph, with (bank, account) pairs as nodes."""
+    rows = patterns[patterns["attempt_id"] == attempt_id]
+    graph = nx.DiGraph()
+    graph.add_edges_from(zip(accounts(rows, "from"), accounts(rows, "to")))
+    return graph
+
+
+def flow_layout(graph: nx.DiGraph) -> dict[tuple[str, str], tuple[float, float]]:
+    """Place accounts in columns by how far the money has traveled, or on a circle for cycles."""
+    flow = graph.copy()
+    flow.remove_edges_from(list(nx.selfloop_edges(graph)))
+    if not nx.is_directed_acyclic_graph(flow):
+        return nx.circular_layout(graph)
+
+    positions = {}
+
+    def height(node: tuple[str, str]) -> float:
+        """The mean height of the accounts paying into a node, so edges don't cross."""
+        senders = [positions[sender][1] for sender in flow.predecessors(node)]
+        return np.mean(senders) if senders else 0
+
+    for x, column in enumerate(nx.topological_generations(flow)):
+        for i, node in enumerate(sorted(column, key=height, reverse=True)):
+            positions[node] = (x, (len(column) - 1) / 2 - i)
+    return positions
+
+
+# %%
+fig, axes = plt.subplots(2, 4, figsize=(10, 5.5))
+for ax, typology in zip(axes.flat, by_typology.index):
+    attempt_id = examples[typology]
+    graph = attempt_graph(attempt_id)
+    positions = flow_layout(graph)
+    nx.draw_networkx_nodes(
+        graph, positions, ax=ax, node_size=40, node_color="white", edgecolors=NEUTRAL_COLOR
+    )
+    nx.draw_networkx_edges(
+        graph, positions, ax=ax, node_size=40, edge_color=LAUNDERING_COLOR, width=1.2, arrowsize=8
+    )
+    size = attempts.loc[attempt_id, "transactions"]
+    title = f"{typology} (attempt {attempt_id})\n{size} transactions"
+    ax.set_title(title, fontsize=9)
+    ax.axis("off")
+fig.suptitle("One laundering attempt of each typology")
+fig.tight_layout()
+save_figure(fig, "eda-attempt-graphs")
+plt.show()
+
+# %% [markdown]
+# Apart from the cycle, money flows from left to right. The drawings show three kinds of shapes:
+#
+# - **Hubs:** in fan-out and fan-in attempts, one account pays many others or is paid by many.
+#   Gather-scatter combines the two around one account, while scatter-gather spreads money out over
+#   intermediaries and gathers it again in one account.
+# - **Chains:** random attempts pass money along a chain of accounts, and cycles close the chain
+#   where it started.
+# - **Parallel transfers:** bipartite attempts are separate transfers between distinct pairs of
+#   accounts, and stacks are separate two-hop chains.
+#
+# The most counterparties of any account in any attempt confirm that these shapes are typical:
+
+# %%
+attempts.groupby("typology", observed=True)[
+    ["most_in_counterparties", "most_out_counterparties"]
+].max().reindex(by_typology.index)
+
+# %% [markdown]
+# Within bipartite, stack, cycle, and random attempts, no account pays or is paid by more than one
+# other account. So within an attempt, only the hub typologies raise an account's counterparty
+# counts, which the network section found to be higher for accounts involved in laundering. The
+# others show up only as chains or pairs of transactions, which features would have to follow
+# from account to account.
+
+# %% [markdown]
+# ### Matching the transactions
+#
+# To compare the typologies with the rest of the data, each pattern row has to be found in the
+# transactions DataFrame. The rows carry no transaction ID, so we match them on all columns. Only
+# laundering transactions can match, since `is_laundering` is one of the columns, and none of them
+# are duplicated (the duplicate rows found earlier are all legitimate):
+
+# %%
+assert not laundering_rows.duplicated().any()
+
+matches = patterns.merge(
+    laundering_rows.reset_index(names="row"),
+    on=COLUMN_NAMES,
+    how="left",
+    validate="one_to_one",  # Fails if the merge keys repeat on either side
+)
+matched = matches["row"].notna()
+print(f"Matched: {matched.sum():,} of {len(patterns):,} pattern rows ({matched.mean():.1%})")
+
+# %%
+assert matched.all()
+
+# The attempt and typology of every laundering transaction, missing for those outside the attempts
+laundering = laundering_rows.join(matches.set_index("row")[["attempt_id", "typology"]])
+has_typology = laundering["typology"].notna()
+
+# %% [markdown]
+# Every pattern row matches exactly one transaction, so there are no mismatches to explain, and
+# since the merge is one-to-one, no transaction belongs to more than one attempt.
+
+# %% [markdown]
 # ### Attempts running past day 10
 #
 # The patterns file lets us check the creator's explanation of the tail. Every laundering
 # transaction in the tail belongs to one of the attempts:
 
 # %%
-tail_in_patterns = tail[tail["is_laundering"]].merge(
-    patterns[COLUMN_NAMES].drop_duplicates(), how="left", indicator=True
-)
-tail_in_patterns["_merge"].value_counts()
+in_tail_laundering = laundering["timestamp"] >= TAIL_START
+print(f"With a typology: {has_typology[in_tail_laundering].sum()} of {in_tail_laundering.sum()}")
 
 # %%
-assert (tail_in_patterns["_merge"] == "both").all()
+assert has_typology[in_tail_laundering].all()
 
 # %% [markdown]
 # Attempts can run over several days, and those still running at the end of day 10 continue
 # into the tail:
 
 # %%
-attempts = patterns.groupby("attempt_id").agg(
-    typology=("typology", "first"),
-    start=("timestamp", "min"),
-    end=("timestamp", "max"),
-)
 attempts["duration_days"] = (attempts["end"] - attempts["start"]) / pd.Timedelta(days=1)
 attempts["reaches_tail"] = attempts["end"] >= TAIL_START
 
@@ -1219,3 +1480,161 @@ attempts.groupby("typology", observed=True).agg(
 #
 # Restricting the models to days 1-10 cuts these attempts short. Gather-scatter, the longest
 # typology, is hit hardest, with 27 of its 51 attempts reaching the tail.
+
+# %% [markdown]
+# ### Laundering without a typology
+#
+# With the match, we can measure how much of the laundering the typologies explain:
+
+# %%
+print(
+    f"With a typology: {has_typology.sum():,} of {len(laundering):,} ({has_typology.mean():.1%})"
+)
+print(f"Without a typology: {(~has_typology).sum():,}")
+
+# %%
+assert has_typology.sum() == 3_209
+assert round(has_typology.mean(), 3) == 0.620
+
+# %% [markdown]
+# The other 38% of laundering transactions have no typology. We call the two groups typed and
+# untyped laundering, and compare them with each other and with legitimate transactions, starting
+# with payment formats:
+
+# %%
+KINDS = ["legitimate", "typed", "untyped"]
+KIND_LABELS = {
+    "legitimate": "Legitimate",
+    "typed": "Laundering, typed",
+    "untyped": "Laundering, untyped",
+}
+KIND_COLORS = {
+    "legitimate": LEGITIMATE_COLOR,
+    "typed": LAUNDERING_COLOR,
+    "untyped": UNTYPED_LAUNDERING_COLOR,
+}
+
+kind = pd.Series(
+    "legitimate", index=transactions.index, name="kind", dtype=pd.CategoricalDtype(KINDS)
+)
+kind[laundering.index] = np.where(has_typology, "typed", "untyped")
+laundering_kind = kind[laundering.index].cat.remove_unused_categories()
+
+format_counts = pd.crosstab(transactions["payment_format"], kind)
+pd.concat(
+    {"transactions": format_counts, "share": (format_counts / format_counts.sum()).round(3)},
+    axis=1,
+)
+
+# %% [markdown]
+# Typed laundering is all ACH, except for a single Bitcoin transaction. Untyped laundering is
+# mostly ACH too, but over a third of it is paid by cheque, credit card, cash, or Bitcoin. So the
+# laundering in every format other than ACH is untyped, apart from that one transaction.
+#
+# Amounts are compared within a currency, as before:
+
+# %%
+amount_medians = (
+    transactions.groupby(["payment_currency", kind], observed=True)["amount_paid"]
+    .median()
+    .unstack()
+)
+amount_medians.columns = amount_medians.columns.astype(str)
+amount_medians["typed / untyped"] = amount_medians["typed"] / amount_medians["untyped"]
+amount_medians["untyped / legitimate"] = amount_medians["untyped"] / amount_medians["legitimate"]
+amount_medians["typed_transactions"] = laundering.loc[
+    has_typology, "payment_currency"
+].value_counts()
+amount_medians.sort_values("typed / untyped").round(2)
+
+# %%
+usd.groupby(kind[usd.index], observed=True)["amount_paid"].describe(
+    percentiles=[0.1, 0.5, 0.9]
+).round(2)
+
+# %% [markdown]
+# In every currency except Bitcoin, which has a single typed transaction, the median untyped
+# laundering transaction is 3-6 times smaller than the median typed one, but still 1.8-3.5 times
+# larger than the median legitimate one. In US Dollar, untyped amounts also spread much further
+# down, with a 10th percentile of about 200 USD against 2,000 for typed laundering.
+#
+# Finally, we compare timing, first by day:
+
+# %%
+pd.crosstab(laundering["timestamp"].dt.day.rename("day"), laundering_kind)
+
+# %% [markdown]
+# Untyped laundering runs at a steady 155-238 transactions a day from day 1 to day 10, and none
+# of it falls in the tail. Typed laundering starts slower, at 94 transactions on day 1, rises to
+# around 300 a day by day 6, and continues into the tail as the attempts finish. By hour of day,
+# on days 1-10:
+
+# %%
+by_hour_kind = pd.crosstab(
+    transactions.loc[~in_tail, "timestamp"].dt.hour.rename("hour"),
+    kind[~in_tail],
+    normalize="columns",
+)
+by_hour_kind.agg(["min", "max"]).round(3)
+
+# %%
+fig, (amount_ax, hour_ax) = plt.subplots(1, 2, figsize=(10, 3.5))
+for name, amounts in usd.groupby(kind[usd.index], observed=True)["amount_paid"]:
+    counts, _ = np.histogram(amounts, bins)  # The same bins as the US Dollar chart above
+    amount_ax.stairs(
+        counts / len(amounts),
+        bins,
+        color=KIND_COLORS[name],
+        linewidth=2,
+        label=KIND_LABELS[name],
+    )
+amount_ax.set_xscale("log")
+amount_ax.yaxis.set_major_formatter(PercentFormatter(1, decimals=0))
+amount_ax.set_xlabel("Amount paid (USD)")
+amount_ax.set_ylabel("Share of transactions")
+amount_ax.set_title("US Dollar amounts")
+amount_ax.legend(frameon=False, loc="upper left")
+
+for name in KINDS:
+    hour_ax.plot(by_hour_kind[name], color=KIND_COLORS[name], linewidth=2)
+hour_ax.yaxis.set_major_formatter(PercentFormatter(1, decimals=0))
+hour_ax.set_xticks(range(0, 24, 2))
+hour_ax.set_xlabel("Hour of day")
+hour_ax.set_title("Hour of day, days 1-10")
+
+fig.suptitle("Typed and untyped laundering compared with legitimate transactions")
+fig.tight_layout()
+save_figure(fig, "eda-untyped-laundering")
+plt.show()
+
+# %% [markdown]
+# Typed laundering forms the narrow peak below 20,000 USD that the amounts section found for
+# laundering, while untyped amounts spread further down, toward legitimate ones. Untyped
+# laundering is also spread evenly over the hours, like legitimate activity, while typed
+# laundering peaks around midday and dips at night. So the hour-of-day signal found earlier comes
+# from the attempts, and so does most of ACH's high laundering rate.
+#
+# Untyped laundering thus looks much more like ordinary activity, even though its amounts are
+# larger and most of it is still ACH. This fits the dataset's
+# [paper](https://arxiv.org/abs/2306.16424): besides the patterns, the simulation makes
+# some laundering happen "naturally", e.g., "a criminal boss launders money by paying employees,
+# buying supplies, etc.", which its appendix calls "integration transactions disguised as other
+# activities". These transactions are probably the hardest to detect, which is why an error
+# analysis by typology should report the untyped group separately.
+#
+# The Saudi Riyal's high laundering rate also comes from the attempts:
+
+# %%
+riyal = laundering["payment_currency"] == "Saudi Riyal"
+riyal_attempts = laundering.loc[riyal & has_typology, "attempt_id"].nunique()
+print(f"Saudi Riyal laundering: {riyal.sum()}, of which typed: {(riyal & has_typology).sum()}")
+print(f"Attempts with a Saudi Riyal transaction: {riyal_attempts} of {len(attempts)}")
+currency_shares = pd.crosstab(transactions["payment_currency"], kind, normalize="columns")
+currency_shares.loc["Saudi Riyal"].round(3)
+
+# %% [markdown]
+# Untyped laundering uses the Riyal about as often as legitimate transactions do, while typed
+# laundering uses it six times as often, across almost a third of the attempts. So the Riyal's high
+# rate doesn't come from a few schemes, as the currencies section suspected, but from how the
+# simulation's attempts pick currencies. Like the cross-currency flag, it's more likely an artifact
+# of the generator than a property of the currency.
