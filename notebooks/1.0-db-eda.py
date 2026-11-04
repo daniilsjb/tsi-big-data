@@ -72,6 +72,27 @@ def save_figure(fig: plt.Figure, name: str) -> None:
 
 
 # %% [markdown]
+# ## Objectives
+#
+# Banks have to monitor their customers' transactions for money laundering. Monitoring systems
+# raise alerts on suspicious transactions, and anti-money laundering (AML) analysts investigate
+# them and report the ones they find suspicious to the authorities. Analysts can only review a
+# limited number of alerts a day: a system that flags too much buries the laundering in false
+# alarms, and one that flags too little lets it through. The data product built on this dataset
+# addresses that trade-off:
+#
+# - **Business objective:** help AML analysts prioritize which transactions to investigate, so
+#   that the alerts they have time for contain as much of the laundering as possible.
+# - **ML objective:** rank transactions by laundering risk. Technically, this is binary
+#   classification on the `is_laundering` label, but what matters is the order of the scores,
+#   since analysts work through the alerts from the riskiest down.
+#
+# This analysis checks whether the data can support these objectives. The success criteria that
+# make them measurable depend on what the analysis finds, e.g., how much laundering a day holds,
+# so they're defined at the end of the notebook, together with the data's value and limitations,
+# its potential use cases, and a conclusion on feasibility.
+
+# %% [markdown]
 # ## Downloading the data
 #
 # `kagglehub` downloads individual files from the dataset and caches them, so rerunning the
@@ -1638,3 +1659,169 @@ currency_shares.loc["Saudi Riyal"].round(3)
 # rate doesn't come from a few schemes, as the currencies section suspected, but from how the
 # simulation's attempts pick currencies. Like the cross-currency flag, it's more likely an artifact
 # of the generator than a property of the currency.
+
+# %% [markdown]
+# ## Success criteria
+#
+# To judge the models against targets set before any modeling, the objectives need measurable
+# success criteria. As in the CRISP-ML(Q) process model, we set them at three levels: business,
+# ML, and economic. Like the models, they're defined on days 1-10.
+#
+# ### Analyst capacity
+#
+# The business objective hinges on how many alerts analysts can review in a day. We treat the
+# simulated economy, with its 515 thousand accounts, as the portfolio of one mid-sized bank, and
+# assume that its AML team has 40 analysts who each triage 25 alerts a day, i.e., about 20 minutes
+# per alert. This gives a budget of 1,000 alerts a day:
+
+# %%
+ANALYSTS = 40
+ALERTS_PER_ANALYST = 25
+ALERT_BUDGET = ANALYSTS * ALERTS_PER_ANALYST  # Alerts per day
+
+primary_days = by_day.loc[by_day.index < TAIL_START]
+assert primary_days["laundering"].sum() == total_laundering - tail_laundering
+assert (primary_days["laundering"] < ALERT_BUDGET).all()
+
+share_alerted = ALERT_BUDGET / primary_days["transactions"]
+primary_rate = primary_days["laundering"].sum() / primary_days["transactions"].sum()
+print(
+    f"Share of a day's transactions alerted: {share_alerted.min():.2%}-{share_alerted.max():.2%}"
+)
+print(
+    f"Laundering transactions per day: "
+    f"{primary_days['laundering'].min()}-{primary_days['laundering'].max()}"
+)
+print(f"Laundering transactions on days 1-10: {primary_days['laundering'].sum():,}")
+print(f"Laundering rate on days 1-10: {primary_rate:.3%}")
+
+# %% [markdown]
+# The budget covers only 0.1-0.5% of a day's transactions, but every day has fewer laundering
+# transactions than that, between 322 and 539, so a perfect ranking would put all of them in front
+# of the analysts. Counting each flagged transaction as an alert is conservative, since an analyst
+# would review several flagged transactions of the same account as one case.
+#
+# ### Criteria
+#
+# | Level    | Criterion                               | Target                           |
+# | -------- | --------------------------------------- | -------------------------------- |
+# | Business | Alerts per day at the alert threshold   | At most 1,000 on every test day  |
+# | ML       | Recall at the alert threshold           | At least 50%                     |
+# | ML       | PR-AUC                                  | Above a baseline on raw columns  |
+# | ML       | Minority-class F1 on the 60/20/20 split | At least 50% (paper: 62.9-63.2%) |
+#
+# **Business.** In operation, transactions are scored as they arrive and alerted when their score
+# passes a threshold fixed in advance. A fixed threshold raises more alerts on busy days than on
+# quiet ones, so it has to keep every day within the analysts' capacity. Choosing the threshold
+# itself is a later step.
+#
+# **ML.** Accuracy is meaningless at this imbalance, so the ML criteria measure the ranking:
+#
+# - Recall at the alert threshold is what the analysts actually get: the share of the laundering
+#   that reaches them. The 50% target reflects the typologies section: typed laundering, 62% of the
+#   total, carries most of the signal found here, while untyped laundering looks much like ordinary
+#   activity.
+# - PR-AUC summarizes the ranking over all thresholds, so it's the main metric for comparing models
+#   and feature sets. A random ranking scores the laundering rate, 0.089% on days 1-10, and a model
+#   on the raw columns sets a stricter baseline.
+# - Minority-class F1 is what the dataset's [paper](https://arxiv.org/abs/2306.16424) reports. Its
+#   best models, gradient boosting on graph features mined by a dedicated preprocessor, reach
+#   62.86% (LightGBM) and 63.23% (XGBoost) on HI-Small. Our features will be simpler, so the
+#   target is lower. This split puts the tail in the test set, so these scores are optimistic and
+#   serve only for comparison.
+#
+# **Economic.** Each alert costs about 20 minutes of analyst time, and the team's cost is fixed by
+# its size. A missed laundering transaction costs far more: the money reaches criminals, and a bank
+# whose monitoring fails faces fines, remediation, and reputational damage. Neither cost can be
+# priced from this data, but the asymmetry is enough to fix the strategy: the threshold should be
+# as low as the capacity allows, rather than set where the model is most confident, e.g., at the
+# best F1. At the recall target, 1,000 alerts a day would find about 226 laundering transactions,
+# i.e., about 1.4 analyst-hours per transaction found, and a better ranking lowers it.
+#
+# All criteria can be computed from what the modeling will produce: a score, timestamp, and label
+# for each test transaction, plus the alert threshold.
+
+# %% [markdown]
+# ## Conclusions
+#
+# ### Value
+#
+# The dataset supports an alert triage product better than real data could in several ways:
+#
+# - **Complete labels.** Every transaction is labeled by the simulation itself, so no undetected
+#   laundering hides among the legitimate transactions. Real AML data only has labels for the cases
+#   that investigators found, so recall can't even be measured there.
+# - **Typologies.** The 370 attempts in eight typologies cover 62% of the laundering, which allows
+#   an error analysis by scheme: which typologies a model catches and which it misses.
+# - **Size variants.** The same generator produces Small, Medium, and Large datasets, up to about
+#   180 million transactions, each with a higher and a lower laundering rate. They allow testing
+#   whether the pipeline scales beyond memory and how a model copes with rarer laundering.
+# - **No personal data.** Real transactions are protected by banking secrecy and data protection
+#   law, e.g., the GDPR, so they can't be shared or published. Synthetic data can, which makes the
+#   whole analysis reproducible.
+#
+# ### Limitations
+#
+# The data also limits what can be concluded:
+#
+# - **Synthetic realism.** Several patterns found here are more likely properties of the generator
+#   than of real laundering: laundering never changes currency, attempts favor the Saudi Riyal,
+#   legitimate activity is flat across the hours apart from a midnight spike, and the first days
+#   look like a warm-up. A model will learn these artifacts too, so its scores don't carry over to
+#   real data.
+# - **A chosen laundering rate.** The rate is a setting of the generator: 1 in 981 for HI-Small and
+#   1 in 1,942 for LI-Small, according to the paper. The real rate is unknown, so precision at a
+#   given budget is specific to the variant.
+# - **Partial typology coverage.** 38% of the laundering belongs to no attempt, and about a quarter
+#   of the attempts involve only two accounts, so they don't show their typology's shape. An error
+#   analysis by typology can only explain the typed part.
+# - **The day 11-18 tail and a short history.** Only days 1-10 hold normal activity. Restricting
+#   the models to them cuts 109 of the 370 attempts short, limits account features to ten days of
+#   history, and leaves no drift to study. A test period of the last day or two holds only 442-956
+#   laundering transactions, so test metrics will be noisy.
+# - **Mixed currencies.** Amounts span 15 currencies and can only be compared within one. The
+#   dataset has no exchange rates, but cross-currency transactions record both sides of an
+#   exchange, so rates could be derived from them.
+# - **A complete view of the network.** The data covers every bank in the simulated economy, while
+#   a real bank sees only the transactions involving its own accounts, and 86% of the transactions
+#   here cross banks. Features that follow money over several hops, such as cycles, would be far
+#   harder to compute in practice.
+# - **Transactions only.** There are no customer attributes, such as the account holder's business
+#   or risk rating, and no record of past alerts or analyst decisions, so the capacity assumptions
+#   can't be checked against the data.
+#
+# ### Use cases
+#
+# A data product built on this dataset can serve several uses:
+#
+# - **Alert triage:** score each day's transactions and give analysts a ranked list of alerts
+#   within their capacity, so they review the riskiest first.
+# - **Capacity planning:** recall as a function of the alert budget shows how many analysts it
+#   takes to catch a given share of the laundering, or what a smaller team would miss.
+# - **Detection gap analysis:** recall per typology shows which schemes a model misses, and where
+#   new features would help most.
+#
+# ### Feasibility
+#
+# The data supports the objectives, so the project can go ahead:
+#
+# - **Enough labels.** Days 1-10 hold 4,522 laundering transactions, enough to train and validate a
+#   gradient-boosted model.
+# - **Real but weak signals.** Laundering differs from legitimate activity in payment format,
+#   amounts within a currency, incoming counterparties, self-transfers, and, for the attempts, the
+#   hour of day. Each signal is weak on its own, but the dataset's paper reaches a minority-class F1
+#   of about 63% by combining graph features with gradient boosting. Untyped laundering and small
+#   attempts will bound the recall, which is why its target is 50% rather than higher.
+# - **Scale.** HI-Small fits in memory, taking 434 MB as a DataFrame, but HI-Large, about 35 times
+#   as large, won't, so the pipeline has to process data out of core to scale.
+#
+# For the modeling, this means:
+#
+# - Train and evaluate on days 1-10 only, with chronological splits, and never use the absolute
+#   date as a feature. Report scores on the paper's 60/20/20 split only for comparison.
+# - Handle the imbalance in training, e.g., with class weights.
+# - Compute account features, such as counterparty counts, from past transactions only, and
+#   log-transform the heavy-tailed ones.
+# - Treat features that rest on the generator's artifacts with caution: the cross-currency flag,
+#   the currency, and the hour of day.
+# - Report errors by typology, with untyped laundering as a separate group.
