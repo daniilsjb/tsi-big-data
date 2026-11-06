@@ -9,7 +9,7 @@ from aml.config import RAW_DATA_DIR
 
 app = typer.Typer()
 
-DATASET = "ealtman2019/ibm-transactions-for-anti-money-laundering-aml"
+DATASET = "ealtman2019/ibm-transactions-for-anti-money-laundering-aml/versions/8"
 FILES = ["HI-Small_Trans.csv", "HI-Small_Patterns.txt"]
 
 
