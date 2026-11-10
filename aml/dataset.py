@@ -2,8 +2,9 @@ import hashlib
 import os
 from pathlib import Path
 
-from loguru import logger
 import typer
+
+from loguru import logger
 
 from aml.config import RAW_DATA_DIR
 

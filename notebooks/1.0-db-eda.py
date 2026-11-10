@@ -58,11 +58,12 @@ from pathlib import Path
 import re
 from typing import IO
 
-import matplotlib.pyplot as plt
-from matplotlib.ticker import EngFormatter, MaxNLocator, PercentFormatter
 import networkx as nx
 import numpy as np
 import pandas as pd
+
+import matplotlib.pyplot as plt
+from matplotlib.ticker import EngFormatter, MaxNLocator, PercentFormatter
 
 # %% [markdown]
 # All charts share a consistent style that is appropriate for use in reports:
@@ -78,16 +79,14 @@ NEUTRAL_COLOR = "#52514e"
 CLASS_NAMES = {False: "Legitimate", True: "Laundering"}
 CLASS_COLORS = {False: LEGITIMATE_COLOR, True: LAUNDERING_COLOR}
 
-plt.rcParams.update(
-    {
-        "figure.dpi": 100,
-        "axes.spines.top": False,
-        "axes.spines.right": False,
-        "axes.grid": True,
-        "grid.color": "#e4e3df",
-        "axes.axisbelow": True,
-    }
-)
+plt.rcParams.update({
+    "figure.dpi": 100,
+    "axes.spines.top": False,
+    "axes.spines.right": False,
+    "axes.grid": True,
+    "grid.color": "#e4e3df",
+    "axes.axisbelow": True,
+})
 
 # %% [markdown]
 # The charts are saved as PDFs for reports (without a creation date to avoid noisy diffs):
@@ -243,14 +242,12 @@ memory = transactions.memory_usage(deep=True, index=False)
 print(f"Shape: {transactions.shape[0]:,} rows x {transactions.shape[1]} columns")
 print(f"Memory: {memory.sum() / 2**20:,.0f} MB")
 
-pd.DataFrame(
-    {
-        "dtype": transactions.dtypes.astype(str),
-        "distinct": transactions.nunique(),
-        "missing": transactions.isna().sum(),
-        "MB": (memory / 2**20).round(1),
-    }
-)
+pd.DataFrame({
+    "dtype": transactions.dtypes.astype(str),
+    "distinct": transactions.nunique(),
+    "missing": transactions.isna().sum(),
+    "MB": (memory / 2**20).round(1),
+})
 
 # %% [markdown]
 # No column has missing values. The DataFrame takes 434 MB in memory, over two thirds of it for
@@ -671,12 +668,10 @@ def count_roles(sending: pd.Series, receiving: pd.Series) -> dict[str, int]:
     }
 
 
-pd.DataFrame(
-    {
-        "accounts": count_roles(sender, receiver),
-        "banks": count_roles(transactions["from_bank"], transactions["to_bank"]),
-    }
-)
+pd.DataFrame({
+    "accounts": count_roles(sender, receiver),
+    "banks": count_roles(transactions["from_bank"], transactions["to_bank"]),
+})
 
 # %% [markdown]
 # The dataset's paper reports 515K accounts for HI-Small, which matches. The 8 shared IDs are lost
@@ -698,13 +693,11 @@ print(f"Laundering among them: {is_laundering[self_transfer].sum()}")
 
 # %%
 self_transfer_formats = payment_format[self_transfer]
-by_self_transfer_format = pd.DataFrame(
-    {
-        "self_transfers": self_transfer_formats.value_counts(),
-        "share_of_self_transfers": self_transfer_formats.value_counts(normalize=True),
-        "share_of_format": self_transfer.groupby(payment_format, observed=True).mean(),
-    }
-)
+by_self_transfer_format = pd.DataFrame({
+    "self_transfers": self_transfer_formats.value_counts(),
+    "share_of_self_transfers": self_transfer_formats.value_counts(normalize=True),
+    "share_of_format": self_transfer.groupby(payment_format, observed=True).mean(),
+})
 by_self_transfer_format.sort_values("self_transfers", ascending=False).round(4)
 
 # %% [markdown]
@@ -783,14 +776,12 @@ print(f"Accounts involved in laundering: {involved.sum():,} ({involved.mean():.1
 INVOLVEMENT = {False: "Other", True: "Involved in laundering"}
 counterparties = account_table[["in_counterparties", "out_counterparties"]]
 groups = counterparties.groupby(account_table["involved_in_laundering"].map(INVOLVEMENT))
-pd.concat(
-    {
-        "share with at least one": groups.agg(lambda counts: (counts > 0).mean()),
-        "median": groups.median(),
-        "99th percentile": groups.quantile(0.99),
-        "max": groups.max(),
-    }
-).round(2)
+pd.concat({
+    "share with at least one": groups.agg(lambda counts: (counts > 0).mean()),
+    "median": groups.median(),
+    "99th percentile": groups.quantile(0.99),
+    "max": groups.max(),
+}).round(2)
 
 # %% [markdown]
 # The two groups differ in size by a factor of 80, and the counts span four orders of magnitude,
@@ -974,12 +965,10 @@ tail_by_typology.sort_values("median_duration_days", ascending=False).round(1)
 # like ordinary activity:
 
 # %%
-flags = pd.DataFrame(
-    {
-        "between involved accounts": involved[sender] & involved[receiver],
-        "self-transfer": self_transfer,
-    }
-)
+flags = pd.DataFrame({
+    "between involved accounts": involved[sender] & involved[receiver],
+    "self-transfer": self_transfer,
+})
 period = np.where(in_tail, "days 11-18", "days 1-10")
 flags[~is_laundering].groupby(period[~is_laundering]).mean().T.round(3)
 
@@ -1004,13 +993,11 @@ def headline(rows: pd.DataFrame) -> pd.Series:
     rate = rows["is_laundering"].mean()
     laundering = rows[rows["is_laundering"]]
     riyal = rows[rows["payment_currency"] == "Saudi Riyal"]
-    return pd.Series(
-        {
-            "1 in N transactions is laundering": 1 / rate,
-            "ACH share of laundering": (laundering["payment_format"] == "ACH").mean(),
-            "Saudi Riyal rate / overall rate": riyal["is_laundering"].mean() / rate,
-        }
-    )
+    return pd.Series({
+        "1 in N transactions is laundering": 1 / rate,
+        "ACH share of laundering": (laundering["payment_format"] == "ACH").mean(),
+        "Saudi Riyal rate / overall rate": riyal["is_laundering"].mean() / rate,
+    })
 
 
 periods = {"all days": headline(transactions), "days 1-10": headline(transactions[~in_tail])}
@@ -1052,13 +1039,11 @@ print(f"Share of it in the tail: {in_tail_share:.0%}")
 hour = transactions["timestamp"].dt.hour.rename("hour")
 primary = ~in_tail
 
-by_hour = pd.DataFrame(
-    {
-        "legitimate": hour[primary & ~is_laundering].value_counts(normalize=True),
-        "laundering": hour[primary & is_laundering].value_counts(normalize=True),
-        "tail": hour[in_tail].value_counts(normalize=True),
-    }
-).sort_index()
+by_hour = pd.DataFrame({
+    "legitimate": hour[primary & ~is_laundering].value_counts(normalize=True),
+    "laundering": hour[primary & is_laundering].value_counts(normalize=True),
+    "tail": hour[in_tail].value_counts(normalize=True),
+}).sort_index()
 
 fig, ax = plt.subplots(figsize=(8, 3.5))
 ax.plot(by_hour["legitimate"], color=LEGITIMATE_COLOR, label="Legitimate, days 1-10")
@@ -1195,12 +1180,10 @@ attempt_accounts = attempt_links.melt("attempt_id", value_name="account")
 attempt_accounts = attempt_accounts.drop_duplicates(["attempt_id", "account"])
 attempts["accounts"] = attempt_accounts.groupby("attempt_id").size()
 
-small_attempts = pd.DataFrame(
-    {
-        "one_transaction": attempts["transactions"] == 1,
-        "at_most_two_accounts": attempts["accounts"] <= 2,
-    }
-)
+small_attempts = pd.DataFrame({
+    "one_transaction": attempts["transactions"] == 1,
+    "at_most_two_accounts": attempts["accounts"] <= 2,
+})
 two_accounts = small_attempts["at_most_two_accounts"].sum()
 print(f"Attempts with at most two accounts: {two_accounts} of {len(attempts)}")
 small_attempts.groupby(attempts["typology"], observed=True).sum().reindex(by_typology.index)
@@ -1293,12 +1276,10 @@ def most_counterparties(side: str) -> pd.Series:
     return pairs.groupby(["attempt_id", side]).size().groupby("attempt_id").max()
 
 
-most = pd.DataFrame(
-    {
-        "most_in_counterparties": most_counterparties("receiver"),
-        "most_out_counterparties": most_counterparties("sender"),
-    }
-)
+most = pd.DataFrame({
+    "most_in_counterparties": most_counterparties("receiver"),
+    "most_out_counterparties": most_counterparties("sender"),
+})
 most.groupby(attempts["typology"], observed=True).max().reindex(by_typology.index)
 
 # %% [markdown]
@@ -1327,12 +1308,10 @@ pd.concat({"transactions": format_counts, "share": format_shares}, axis=1).round
 
 # %%
 kind_medians = amount_paid.groupby([currency, kind], observed=True).median().unstack()
-median_ratios = pd.DataFrame(
-    {
-        "typed / untyped": kind_medians["typed"] / kind_medians["untyped"],
-        "untyped / legitimate": kind_medians["untyped"] / kind_medians["legitimate"],
-    }
-)
+median_ratios = pd.DataFrame({
+    "typed / untyped": kind_medians["typed"] / kind_medians["untyped"],
+    "untyped / legitimate": kind_medians["untyped"] / kind_medians["legitimate"],
+})
 median_ratios.sort_values("typed / untyped").round(2)
 
 # %% [markdown]

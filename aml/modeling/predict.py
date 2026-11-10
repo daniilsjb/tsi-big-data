@@ -1,8 +1,9 @@
 from pathlib import Path
 
+import typer
+
 from loguru import logger
 from tqdm import tqdm
-import typer
 
 from aml.config import MODELS_DIR, PROCESSED_DATA_DIR
 
