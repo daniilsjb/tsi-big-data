@@ -22,62 +22,49 @@
 # [Kaggle](https://www.kaggle.com/datasets/ealtman2019/ibm-transactions-for-anti-money-laundering-aml)
 # and described in a [paper](https://arxiv.org/abs/2306.16424) by Altman et al. (2023). It comes
 # in variants with higher (HI) and lower (LI) laundering rates, each in Small, Medium, and Large
-# sizes. We analyze HI-Small, which fits in memory, and keep the larger variants for scaling
-# experiments.
-
-# %% [markdown]
-# ## Objectives
+# sizes. We analyze only HI-Small, which fits in memory. The larger variants aren't used here.
 #
-# Banks have to monitor their customers' transactions for money laundering. Monitoring systems
-# raise alerts on suspicious transactions, and anti-money laundering (AML) analysts investigate
-# them. Analysts can only review a limited number of alerts a day: a system that flags too much
-# buries the laundering in false alarms, and one that flags too little lets it through. The data
-# product built on this dataset addresses that trade-off:
+# We consider a data product that helps anti-money laundering (AML) analysts prioritize which
+# transactions to investigate. It ranks transactions by laundering risk, and the analysts
+# work through the alerts from the riskiest down, as many as they can review in a day. The
+# analysis checks whether the data can support such a ranking. Each section answers one question:
 #
-# - **Business objective:** help AML analysts prioritize which transactions to investigate, so
-#   that the alerts they have time for contain as much of the laundering as possible.
-# - **Machine learning objective:** rank transactions by laundering risk; technically, this is binary
-#   classification on the `is_laundering` label, but what matters is the order of the scores,
-#   since analysts work through the alerts from the riskiest down.
-#
-# The analysis checks whether the data can support these objectives: its structure and quality,
-# how rare laundering is, and what separates it from legitimate activity. The success criteria
-# depend on what it finds, e.g., how much laundering a day holds, so they're defined at the end,
-# before the conclusions.
+# | Section                | Question                                                     |
+# | ---------------------- | ------------------------------------------------------------ |
+# | Data                   | How must the files be loaded, and are they clean?            |
+# | Class imbalance        | How rare is laundering?                                      |
+# | Transaction attributes | Which attributes of a transaction set laundering apart?      |
+# | Transaction network    | How does money move, and how do involved accounts differ?    |
+# | Activity over time     | How does laundering vary across days and hours?              |
+# | Laundering typologies  | How much laundering follows a known typology, in what shape? |
+# | Success criteria       | What must a ranking achieve to be useful to the analysts?    |
 
 # %% [markdown]
 # ## Setup
 #
-# The analysis uses several standard data processing libraries:
+# This notebook uses standard data processing libraries. We also use NetworkX to draw laundering attempts:
 
 # %%
 import hashlib
 import io
 import os
 from pathlib import Path
-import re
-from typing import IO
 
 import networkx as nx
 import numpy as np
 import pandas as pd
 
 import matplotlib.pyplot as plt
-from matplotlib.ticker import EngFormatter, MaxNLocator, PercentFormatter
+from matplotlib.ticker import EngFormatter, LogLocator, MaxNLocator, PercentFormatter
 
 # %% [markdown]
-# All charts share a consistent style that is appropriate for use in reports:
+# We define shared visualization settings for consistent plots:
 
 # %%
-# Each group keeps the same color in every chart
-LEGITIMATE_COLOR = "#2a78d6"
-LAUNDERING_COLOR = "#eb6834"
-UNTYPED_COLOR = "#1baf7a"  # Laundering outside the patterns file
-NEUTRAL_COLOR = "#52514e"
-
-# Display names and colors of the two classes, keyed by the label
-CLASS_NAMES = {False: "Legitimate", True: "Laundering"}
-CLASS_COLORS = {False: LEGITIMATE_COLOR, True: LAUNDERING_COLOR}
+COLOR_LEGITIMATE = "#2a78d6"
+COLOR_LAUNDERING = "#eb6834"
+COLOR_NEUTRAL = "#52514e"
+COLOR_SHADE = "#e9e7e1"
 
 plt.rcParams.update({
     "figure.dpi": 100,
@@ -89,62 +76,69 @@ plt.rcParams.update({
 })
 
 # %% [markdown]
-# The charts are saved as PDFs for reports (without a creation date to avoid noisy diffs):
+# Most plots compare the two classes, which always get the same names and colors:
+
+# %%
+CLASS_NAMES = {False: "Legitimate", True: "Laundering"}
+CLASS_COLORS = {False: COLOR_LEGITIMATE, True: COLOR_LAUNDERING}
+
+# %% [markdown]
+# All plots are also saved as PDF files in `reports/figures`:
 
 # %%
 FIGURES_DIR = Path("../reports/figures")
 
-
 def save_figure(fig: plt.Figure, name: str) -> None:
-    """Save a figure to the reports folder as a PDF."""
     fig.savefig(FIGURES_DIR / f"{name}.pdf", bbox_inches="tight", metadata={"CreationDate": None})
 
 
 # %% [markdown]
-# ## Data
+# ## 1. Data
 #
-# The analysis uses two files of the dataset: the transactions and the laundering patterns.
-# `kagglehub` downloads them into `data/raw` and caches them to keep reruns cheap:
+# The analysis uses two files of the dataset: the transactions and the laundering patterns. The
+# dataset also has an accounts file that maps each account to its owner and bank, which this
+# analysis doesn't use. `kagglehub` downloads the two files into `data/raw` and caches them, so
+# that reruns don't download them again:
 
 # %%
-RAW_DATA_DIR = Path("../data/raw")
-
-# kagglehub reads its cache location when it's imported, so set it first
-os.environ.setdefault("KAGGLEHUB_CACHE", str((RAW_DATA_DIR / "kagglehub").resolve()))
+os.environ.setdefault("KAGGLEHUB_CACHE", str(Path("../data/raw/kagglehub").resolve()))
 import kagglehub
 
 # %% [markdown]
-# Each file in the dataset is checked against the SHA-256 checksum of the version this analysis was written for:
+# After downloading, we verify each file against a SHA-256 checksum to ensure that we're working with the right dataset:
 
 # %%
-DATASET = "ealtman2019/ibm-transactions-for-anti-money-laundering-aml"
-
-CHECKSUMS = {
+KAGGLE_DATASET = "ealtman2019/ibm-transactions-for-anti-money-laundering-aml/versions/8"
+KAGGLE_DATASET_CHECKSUMS = {
     "HI-Small_Trans.csv": "b19d39f515523373f991b689c07e11e7b0b95c17a2c27a87d91584ae16c5b040",
     "HI-Small_Patterns.txt": "2c546b5ce6009e73851f0139af053cf845f08bf92f3bc82fe1eb937dec2ef39b",
 }
 
-
 def download(name: str) -> Path:
-    """Download and verify one file of the dataset (cached)."""
-    path = Path(kagglehub.dataset_download(DATASET, path=name))
+    path = Path(kagglehub.dataset_download(KAGGLE_DATASET, path=name))
     with open(path, "rb") as f:
         checksum = hashlib.file_digest(f, "sha256").hexdigest()
-    if checksum != CHECKSUMS[name]:
+    if checksum != KAGGLE_DATASET_CHECKSUMS[name]:
         raise ValueError(f"{name} isn't the version this notebook was written for")
     return path
 
 
 # %% [markdown]
-# ### Transactions
+# ### 1.1. Transactions
 #
-# The transactions file holds every transfer in the simulation, one per line, with a label saying
-# whether it's part of a laundering scheme. These are its first lines:
+# The transactions file holds every transfer in the simulation, one per line, with a label that
+# says whether it's part of a laundering scheme:
 
 # %%
 transactions_path = download("HI-Small_Trans.csv")
-print(f"File size: {transactions_path.stat().st_size / 2**20:,.0f} MB\n")
 
+size = transactions_path.stat().st_size / 1e6
+print(f"File size: {size:,.0f} MB")
+
+# %% [markdown]
+# These are its first lines:
+
+# %%
 with open(transactions_path) as f:
     for _ in range(4):
         print(f.readline(), end="")
@@ -160,12 +154,12 @@ pd.read_csv(transactions_path, nrows=3)
 #   second one to `Account.1`.
 # - Bank IDs such as `010` and `03208` become integers and lose their leading zeros.
 # - Timestamps like `2022/09/01 00:20` stay plain strings.
-# - `Is Laundering` is a 0/1 integer rather than a boolean.
+# - `Is Laundering` is a 0/1 integer instead of a boolean.
 #
-# The loader below reads the file with its own column names and explicit types. Bank and account
-# IDs have to be read as strings, since leading zeros can't be recovered once they're lost. It
-# also stores currencies and payment formats as categories, which keep each distinct value only
-# once, plus a small integer code per row.
+# Our loader gives the columns their own names and explicit types. Bank and account IDs are read
+# as strings, since leading zeros can't be recovered once they're lost. Currencies and payment
+# formats become categories, which store each distinct value only once, plus a small integer code
+# per row:
 
 # %%
 COLUMN_NAMES = [
@@ -182,43 +176,47 @@ COLUMN_NAMES = [
     "is_laundering",
 ]
 
-ID_COLUMNS = ["from_bank", "from_account", "to_bank", "to_account"]
-CATEGORY_COLUMNS = ["receiving_currency", "payment_currency", "payment_format"]
-
-DTYPES = {
-    **dict.fromkeys(ID_COLUMNS, str),
-    **dict.fromkeys(CATEGORY_COLUMNS, "category"),
+COLUMN_DTYPES = {
+    "from_bank": str,
+    "from_account": str,
+    "to_bank": str,
+    "to_account": str,
+    "receiving_currency": "category",
+    "payment_currency": "category",
+    "payment_format": "category",
     "is_laundering": bool,
 }
 
-
-def load_transactions(source: Path | IO[str], has_header: bool = True) -> pd.DataFrame:
-    """Load a raw AMLworld transactions CSV with snake_case columns and correct dtypes."""
+def load_transactions(source: Path | io.StringIO, header: int | None = 0) -> pd.DataFrame:
     return pd.read_csv(
         source,
-        header=0 if has_header else None,  # Replace the raw header (if any) with our names
+        header=header,
         names=COLUMN_NAMES,
-        dtype=DTYPES,
+        dtype=COLUMN_DTYPES,
         parse_dates=["timestamp"],
-        date_format="%Y/%m/%d %H:%M",  # An exact format parses faster than a guessed one
+        date_format="%Y/%m/%d %H:%M",
     )
 
 
 # %%
 transactions = load_transactions(transactions_path)
-is_laundering = transactions["is_laundering"]  # The label, used throughout
 transactions.head(3)
 
 # %% [markdown]
-# Keeping the leading zeros matters: as integers, some distinct bank IDs would merge, mixing up
-# the activity of different banks.
+# Read as integers, IDs such as `010` and `0010` would merge:
 
 # %%
 bank_ids = pd.concat([transactions["from_bank"], transactions["to_bank"]])
-print(f"Distinct bank IDs as strings:  {bank_ids.nunique():,}")
-print(f"Distinct bank IDs as integers: {bank_ids.astype(int).nunique():,}")
+as_strings = bank_ids.nunique()
+as_integers = bank_ids.astype(int).nunique()
+
+print(f"Distinct bank IDs as strings:  {as_strings:,}")
+print(f"Distinct bank IDs as integers: {as_integers:,}")
 
 # %% [markdown]
+# As integers, 58 bank IDs would merge with others. It isn't clear whether these are different
+# banks, so the IDs are kept exactly as given.
+#
 # Each row of the loaded DataFrame is one transfer from a sender account to a receiver account:
 #
 # | Column               | Meaning                                                      |
@@ -238,89 +236,75 @@ print(f"Distinct bank IDs as integers: {bank_ids.astype(int).nunique():,}")
 # Its size, types, and missing values:
 
 # %%
+row_count, column_count = transactions.shape
 memory = transactions.memory_usage(deep=True, index=False)
-print(f"Shape: {transactions.shape[0]:,} rows x {transactions.shape[1]} columns")
-print(f"Memory: {memory.sum() / 2**20:,.0f} MB")
+total_memory = memory.sum() / 1e6
 
+print(f"Shape: {row_count:,} rows x {column_count} columns")
+print(f"Memory: {total_memory:,.0f} MB")
+
+# %%
 pd.DataFrame({
     "dtype": transactions.dtypes.astype(str),
     "distinct": transactions.nunique(),
     "missing": transactions.isna().sum(),
-    "MB": (memory / 2**20).round(1),
+    "MB": (memory / 1e6).round(1),
 })
 
 # %% [markdown]
-# No column has missing values. The DataFrame takes 434 MB in memory, over two thirds of it for
+# No column has missing values. The DataFrame takes 455 MB in memory, over two thirds of it for
 # the string IDs, while each category column needs about a byte per row.
 #
 # Some rows are exact duplicates, though:
 
 # %%
-print(f"Duplicate rows: {transactions.duplicated().sum()}")
-transactions[transactions.duplicated(keep=False)].sort_values(COLUMN_NAMES)
+transactions[transactions.duplicated()]
 
 # %% [markdown]
-# All 9 duplicates are legitimate: tiny Bitcoin payments, or ACH payments converted into Bitcoin,
-# repeated within the same minute by the same account. Timestamps have a resolution of one
-# minute, so these can be genuine repeated transfers rather than errors. They're too few to matter
-# either way, so we keep them.
-
-# %% [markdown]
-# ### Laundering patterns
+# All 9 duplicates are legitimate. They're tiny bitcoin payments, or ACH payments converted into
+# bitcoin, repeated within the same minute by the same account. Timestamps have a resolution of
+# one minute, so these can be genuine repeated transfers. They're too few to matter either way, so
+# we keep them.
 #
-# The patterns file groups part of the laundering transactions into laundering attempts, each
-# following a known typology, such as a fan-out or a cycle. It isn't a CSV: each attempt is a
-# block of transaction rows in the same format as the transactions file, between a `BEGIN` and an
-# `END` line, with a blank line after it. This is the first attempt, shortened:
+# Several sections need the day of September 2022 and the hour of each transaction, so we add them
+# as columns:
+
+# %%
+transactions["day"] = transactions["timestamp"].dt.day
+transactions["hour"] = transactions["timestamp"].dt.hour
+
+# %% [markdown]
+# ### 1.2. Laundering patterns
+#
+# The patterns file groups part of the laundering transactions into _laundering attempts_, each
+# following a known _typology_, such as a fan-out or a cycle. The file isn't a CSV. Each attempt is
+# a block of transaction rows in the same format as the transactions file, between a `BEGIN` and
+# an `END` line. This is the first attempt, shortened:
 
 # %%
 patterns_path = download("HI-Small_Patterns.txt")
+
 first_attempt = patterns_path.read_text().split("\n\n")[0].splitlines()
-print("\n".join([*first_attempt[:3], "...", first_attempt[-1]]))
+print(*first_attempt[:3], "...", first_attempt[-1], sep="\n")
 
 # %% [markdown]
-# The `BEGIN` line names the typology and, for most typologies, a detail after the colon, such as
-# `Max 16-degree Fan-Out`. The parser below splits the file into attempts at the blank lines. In
-# each attempt, it reads the typology from the `BEGIN` line and checks that the `END` line closes
-# the same typology, so a malformed attempt raises an error instead of being silently dropped or
-# mislabeled. Then it passes the rows of all attempts to `load_transactions` at once, so they get
-# the same columns and types as the transactions.
+# The parser splits the file into attempts at the blank lines and takes the typology from each
+# `BEGIN` line. It reads the rows of each attempt with `load_transactions`, so that they get the
+# same columns and types as the transactions:
+
 
 # %%
-BEGIN_LINE = re.compile(r"BEGIN LAUNDERING ATTEMPT - (?P<typology>[A-Z-]+)(:\s*(?P<detail>.*))?")
-END_LINE = re.compile(r"END LAUNDERING ATTEMPT - (?P<typology>[A-Z-]+)")
-
-
-def split_attempt(block: str) -> tuple[str, str, list[str]]:
-    """Split one attempt block into its typology, typology detail, and transaction rows."""
-    first, *rows, last = block.splitlines()
-
-    begin = BEGIN_LINE.fullmatch(first)
-    if begin is None:
-        raise ValueError(f"Attempt doesn't start with a BEGIN line: {first!r}")
-
-    end = END_LINE.fullmatch(last)
-    if end is None or end["typology"] != begin["typology"]:
-        raise ValueError(f"Attempt doesn't end with a matching END line: {last!r}")
-
-    return begin["typology"], begin["detail"] or "", rows
-
-
 def load_patterns(path: Path) -> pd.DataFrame:
-    """Load a patterns file with one row per transaction, tagged with its attempt."""
-    rows = []
-    tags = []  # (attempt_id, typology, typology_detail) per row
-
     blocks = path.read_text().strip().split("\n\n")
-    for attempt_id, block in enumerate(blocks, start=1):
-        typology, detail, attempt_rows = split_attempt(block)
-        rows += attempt_rows
-        tags += [(attempt_id, typology, detail)] * len(attempt_rows)
 
-    tags = pd.DataFrame(tags, columns=["attempt_id", "typology", "typology_detail"])
-    tags["typology"] = tags["typology"].astype("category")
-    parsed = load_transactions(io.StringIO("\n".join(rows)), has_header=False)
-    return pd.concat([tags, parsed], axis=1)
+    parsed = []
+    for attempt_id, block in enumerate(blocks, start=1):
+        begin, *rows, _ = block.splitlines()
+        typology = begin.removeprefix("BEGIN LAUNDERING ATTEMPT - ").split(":")[0]
+        attempt = load_transactions(io.StringIO("\n".join(rows)), header=None)
+        parsed.append(attempt.assign(attempt_id=attempt_id, typology=typology))
+
+    return pd.concat(parsed, ignore_index=True)
 
 
 # %%
@@ -329,35 +313,36 @@ patterns.head(3)
 
 # %% [markdown]
 # The pattern rows carry no transaction ID, so we match them to the transactions on all columns.
-# Only laundering transactions can match, since `is_laundering` is one of the columns. If every
-# pattern row matches exactly one transaction, the parser has read the file correctly:
+# Only laundering transactions can match, since `is_laundering` is one of the columns. The merge
+# fails if the columns don't identify one row on each side, so if every pattern row matches, the
+# parser has read the file correctly:
 
 # %%
-laundering_rows = transactions[is_laundering].reset_index(names="row")
+laundering_rows = transactions[transactions["is_laundering"]].reset_index(names="row")
 
-# The merge fails if the columns don't identify a single row on either side
 matches = patterns.merge(laundering_rows, on=COLUMN_NAMES, how="left", validate="one_to_one")
 assert matches["row"].notna().all()
 
-# From here on, each pattern row is indexed by the transaction it matches
 patterns.index = matches["row"]
 
 # %% [markdown]
-# They all match. We call the laundering transactions that belong to an attempt typed, and the
-# rest untyped:
+# They all match. We call the laundering transactions that belong to an attempt _typed_, and the
+# rest _untyped_:
 
 # %%
-kind = pd.Series("untyped", index=transactions.index, name="kind")
-kind[~is_laundering] = "legitimate"
-kind[patterns.index] = "typed"
-kind = kind.astype(pd.CategoricalDtype(["legitimate", "typed", "untyped"]))
+transactions["kind"] = "legitimate"
+transactions.loc[transactions["is_laundering"], "kind"] = "untyped"
+transactions.loc[patterns.index, "kind"] = "typed"
+transactions["kind"] = transactions["kind"].astype("category")
 
-print(f"Share of laundering with a typology: {len(patterns) / is_laundering.sum():.1%}")
-kind.value_counts()
+# %%
+typed_share = len(patterns) / len(laundering_rows)
+print(f"Share of laundering with a typology: {typed_share:.1%}")
+transactions["kind"].value_counts()
 
 # %% [markdown]
-# Finally, we summarize each attempt: its typology, its size in transactions, and when it starts
-# and ends.
+# Finally, we summarize each attempt by its typology, its size in transactions, and when it starts
+# and ends:
 
 # %%
 attempts = patterns.groupby("attempt_id").agg(
@@ -369,336 +354,377 @@ attempts = patterns.groupby("attempt_id").agg(
 attempts.head(3)
 
 # %% [markdown]
-# ## Class imbalance
+# ## 2. Class imbalance
 #
-# Laundering is the class an alert triage system has to find, so we first check how rare it is:
+# Laundering is the class that an alert triage system has to find, so we first check how rare it
+# is:
 
 # %%
-total_laundering = is_laundering.sum()
-laundering_rate = is_laundering.mean()
+total_laundering = transactions["is_laundering"].sum()
+laundering_rate = transactions["is_laundering"].mean()
+one_in = 1 / laundering_rate
+
 print(f"Laundering transactions: {total_laundering:,} of {len(transactions):,}")
-print(f"Laundering rate: {laundering_rate:.3%} (1 in {1 / laundering_rate:,.0f})")
+print(f"Laundering rate: {laundering_rate:.3%} (1 in {one_in:,.0f})")
+
+# %% [markdown]
+# We can visualize the imbalance:
 
 # %%
-counts = is_laundering.value_counts()
-labels = counts.index.map(CLASS_NAMES)
-colors = counts.index.map(CLASS_COLORS)
+class_counts = transactions["is_laundering"].value_counts()
+labels = class_counts.index.map(CLASS_NAMES)
+colors = class_counts.index.map(CLASS_COLORS)
+class_shares = class_counts / len(transactions)
+bar_labels = [f"{count:,} ({share:.2%})" for count, share in zip(class_counts, class_shares)]
 
-fig, ax = plt.subplots(figsize=(6, 2))
-ax.barh(labels, counts, color=colors, height=0.6)
-for y, count in enumerate(counts):
-    ax.text(count + 1e5, y, f"{count:,} ({count / len(transactions):.2%})", va="center")
+fig, ax = plt.subplots(figsize=(6, 2), layout="constrained")
+bars = ax.barh(labels, class_counts, color=colors, height=0.6)
 
-ax.set_xlim(0, 7e6)  # Leave room for the labels
+ax.bar_label(bars, labels=bar_labels, padding=3)
+
+ax.set_xlim(0, 7e6)
 ax.xaxis.set_major_formatter(EngFormatter(sep=""))
 ax.invert_yaxis()
 ax.grid(axis="y", visible=False)
+
 ax.set_xlabel("Transactions")
 ax.set_title("Transactions by class")
 
-save_figure(fig, "eda-class-imbalance")
+save_figure(fig, "p1-eda-class-imbalance")
 plt.show()
 
 # %% [markdown]
-# Laundering is extremely rare: about 1 in every 1,000 transactions, so its bar is too short to
+# Laundering is extremely rare, about 1 in every 1,000 transactions, so its bar is too short to
 # see. A model that never flags anything would be 99.9% accurate, so accuracy says nothing useful
 # here. Evaluation has to measure how much of the laundering a model finds, and how many false
 # alarms it raises along the way.
 
 # %% [markdown]
-# ## Transaction attributes
+# ## 3. Transaction attributes
 #
 # Next, we compare laundering with legitimate transactions one attribute at a time: amounts,
 # payment formats, currencies, and banks.
 #
-# ### Amounts
+# ### 3.1. Amounts
 #
-# Amounts are in the account's own currency, and magnitudes differ a lot between currencies (a
-# Bitcoin is worth far more than a Yen), so amounts can only be compared within one currency. If
-# a transaction doesn't change currency, its paid and received amounts should be equal, which
-# would make the paid amount enough:
+# Amounts are in the account's own currency, and a bitcoin is worth far more than a yen, so
+# amounts can only be compared within one currency. If a transaction doesn't change currency, its
+# paid and received amounts should be equal, which would make the paid amount enough:
 
 # %%
-currency = transactions["payment_currency"]
-amount_paid = transactions["amount_paid"]
+payment_currency = transactions["payment_currency"].astype(str)
+receiving_currency = transactions["receiving_currency"].astype(str)
+transactions["cross_currency"] = payment_currency != receiving_currency
 
-# The two currency columns have different categories, so they're compared as strings
-same_currency = currency.astype(str) == transactions["receiving_currency"].astype(str)
-assert (amount_paid == transactions["amount_received"])[same_currency].all()
+same_amounts = transactions["amount_paid"] == transactions["amount_received"]
+assert same_amounts[~transactions["cross_currency"]].all()
 
 # %% [markdown]
 # They are equal, so we use the paid amount and compare the median amounts of the two classes in
 # each currency:
 
 # %%
-medians = amount_paid.groupby([currency, is_laundering], observed=True).median().unstack()
-medians = medians.rename(columns=CLASS_NAMES)
-
-ratios = (medians["Laundering"] / medians["Legitimate"]).sort_values()
-print(f"Laundering median / legitimate median: {ratios.min():.1f}-{ratios.max():.1f}")
+by_currency_and_class = transactions.groupby(["payment_currency", "is_laundering"])
+medians = by_currency_and_class["amount_paid"].median().unstack().rename(columns=CLASS_NAMES)
+medians["ratio"] = medians["Laundering"] / medians["Legitimate"]
+medians = medians.sort_values("ratio")
 
 # %%
-medians = medians.loc[ratios.index]  # Sort the currencies by ratio
+lowest_ratio = medians["ratio"].min()
+highest_ratio = medians["ratio"].max()
+print(f"Laundering median / legitimate median: {lowest_ratio:.1f}-{highest_ratio:.1f}")
+
+# %%
 labels = medians.index.astype(str)
 
-fig, ax = plt.subplots(figsize=(7, 0.3 * len(medians) + 1))
-ax.hlines(labels, medians["Legitimate"], medians["Laundering"], color=NEUTRAL_COLOR, linewidth=1)
-for cls, name in CLASS_NAMES.items():
-    ax.scatter(medians[name], labels, s=50, color=CLASS_COLORS[cls], label=name, zorder=3)
+fig, ax = plt.subplots(figsize=(7, 5.5), layout="constrained")
+ax.hlines(labels, medians["Legitimate"], medians["Laundering"], color=COLOR_NEUTRAL, linewidth=1)
+
+for is_laundering, name in CLASS_NAMES.items():
+    color = CLASS_COLORS[is_laundering]
+    ax.scatter(medians[name], labels, s=50, color=color, label=name, zorder=3)
 
 ax.set_xscale("log")
 ax.grid(axis="y", visible=False)
+
 ax.set_xlabel("Median amount paid (in the payment currency)")
 ax.set_title("Median amounts by currency and class")
 ax.legend(frameon=False, loc="lower right")
 
-save_figure(fig, "eda-amounts-by-currency")
+save_figure(fig, "p1-eda-amounts-by-currency")
 plt.show()
 
 # %% [markdown]
 # In every currency, the median laundering transaction is 3 to 10 times larger than the median
-# legitimate one, so every line points the same way, even though the currencies' magnitudes are
-# many orders apart. US Dollar is the most common currency, so we compare the full distributions
-# there.
+# legitimate one, even though the currencies' magnitudes are many orders apart. The US dollar is
+# the most common currency, so we compare the full distributions there, in bins of equal width on
+# a log scale:
 
 # %%
-in_usd = currency == "US Dollar"
-usd_by_class = amount_paid[in_usd].groupby(is_laundering[in_usd])
+usd = transactions[transactions["payment_currency"] == "US Dollar"]
+bins = np.geomspace(usd["amount_paid"].min(), usd["amount_paid"].max(), 60)
 
-# Bins of equal width on a log scale, shared by all US Dollar histograms
-bins = np.geomspace(amount_paid[in_usd].min(), amount_paid[in_usd].max(), 60)
+# %% [markdown]
+# Each histogram shows the share of its group's transactions in each bin, so that groups of any
+# size compare:
 
 
-def plot_shares(ax: plt.Axes, amounts: pd.Series, **style) -> None:
-    """Draw a histogram of US Dollar amounts as shares, so groups of any size compare."""
+# %%
+def plot_shares(ax: plt.Axes, amounts: pd.Series, color: str, label: str) -> None:
     counts, _ = np.histogram(amounts, bins)
-    ax.stairs(counts / len(amounts), bins, linewidth=2, **style)
+    ax.stairs(counts / len(amounts), bins, color=color, linewidth=2, label=label)
 
 
 # %%
-fig, ax = plt.subplots(figsize=(7, 3.5))
-for cls, amounts in usd_by_class:
-    label = f"{CLASS_NAMES[cls]} ({len(amounts):,})"
-    plot_shares(ax, amounts, color=CLASS_COLORS[cls], label=label)
+fig, ax = plt.subplots(figsize=(7, 3.5), layout="constrained")
+
+for is_laundering, rows in usd.groupby("is_laundering"):
+    color = CLASS_COLORS[is_laundering]
+    name = CLASS_NAMES[is_laundering]
+    label = f"{name} ({len(rows):,})"
+    plot_shares(ax, rows["amount_paid"], color, label)
 
 ax.set_xscale("log")
-ax.yaxis.set_major_formatter(PercentFormatter(1))
+ax.yaxis.set_major_locator(MaxNLocator(4))
+ax.yaxis.set_major_formatter(PercentFormatter(1, decimals=0))
+
 ax.set_xlabel("Amount paid (USD)")
 ax.set_ylabel("Share of transactions")
 ax.set_title("Distribution of US Dollar amounts by class")
 ax.legend(frameon=False)
 
-save_figure(fig, "eda-amounts-usd")
+save_figure(fig, "p1-eda-amounts-usd")
 plt.show()
 
 # %%
-usd_by_class.quantile([0.1, 0.5, 0.9]).unstack().rename(CLASS_NAMES).round(2)
+quantiles = usd.groupby("is_laundering")["amount_paid"].quantile([0.1, 0.5, 0.9])
+quantiles.unstack().rename(CLASS_NAMES).round(2)
 
 # %% [markdown]
 # Amounts range from cents to billions of dollars. Legitimate amounts spread widely in both
-# directions, while 80% of laundering amounts fall between about 600 and 20,000 USD: the median
-# laundering amount is over 6 times the legitimate one, but its 90th percentile is lower. The
-# two distributions still overlap heavily, so the amount alone won't separate the classes.
+# directions, while 80% of laundering amounts fall between about 600 and 20,000 USD. The median
+# laundering amount is over 6 times the legitimate one, but its 90th percentile is lower. The two
+# distributions still overlap heavily, so the amount alone won't separate the classes.
 
 # %% [markdown]
-# ### Payment formats
+# ### 3.2. Payment formats
 #
 # For payment formats, currencies, and banks, we compare transaction counts with laundering rates.
-# Each chart shows the counts next to the rates, with the overall rate as a dashed line.
+# The following function counts the transactions and the laundering in each group, largest group
+# first:
 
 
 # %%
-def laundering_by(keys: pd.Series | list[pd.Series]) -> pd.DataFrame:
-    """Count transactions and laundering per group of keys, largest group first."""
-    groups = is_laundering.groupby(keys, observed=True)
+def laundering_by(rows: pd.DataFrame, keys: str | list[str]) -> pd.DataFrame:
+    groups = rows.groupby(keys)["is_laundering"]
     stats = groups.agg(transactions="size", laundering="sum", rate="mean")
     return stats.sort_values("transactions", ascending=False)
 
 
+# %% [markdown]
+# Each plot shows the counts next to the rates, with the overall rate as a dashed line:
+
+
+# %%
 def plot_laundering_by(stats: pd.DataFrame, title: str, name: str) -> None:
-    """Plot transaction counts and laundering rates per group, side by side."""
-    height = 0.3 * len(stats) + 1
-    fig, (counts_ax, rate_ax) = plt.subplots(1, 2, figsize=(9, height), sharey=True)
     labels = stats.index.astype(str)
+    height = 0.25 * len(stats) + 0.8
+    fig, axes = plt.subplots(1, 2, figsize=(6.3, height), sharey=True, layout="constrained")
 
-    counts_ax.barh(labels, stats["transactions"], color=NEUTRAL_COLOR, height=0.7)
-    counts_ax.set_xlabel("Transactions")
-    counts_ax.xaxis.set_major_formatter(EngFormatter(sep=""))
+    axes[0].barh(labels, stats["transactions"], color=COLOR_NEUTRAL, height=0.7)
+    axes[1].barh(labels, stats["rate"], color=COLOR_LAUNDERING, height=0.7)
 
-    rate_ax.barh(labels, stats["rate"], color=LAUNDERING_COLOR, height=0.7)
-    rate_ax.axvline(laundering_rate, color=NEUTRAL_COLOR, linestyle="--", linewidth=1)
-    rate_ax.set_xlabel("Laundering rate")
-    rate_ax.xaxis.set_major_formatter(PercentFormatter(1, decimals=2))
+    axes[1].axvline(laundering_rate, color=COLOR_NEUTRAL, linestyle="--", linewidth=1)
 
-    for ax in (counts_ax, rate_ax):
+    axes[0].xaxis.set_major_formatter(EngFormatter(sep=""))
+    axes[1].xaxis.set_major_formatter(PercentFormatter(1, decimals=2))
+    for ax in axes:
         ax.xaxis.set_major_locator(MaxNLocator(5))
         ax.grid(axis="y", visible=False)
-    counts_ax.invert_yaxis()
+    axes[0].invert_yaxis()
 
+    axes[0].set_xlabel("Transactions")
+    axes[1].set_xlabel("Laundering rate")
     fig.suptitle(title)
-    fig.tight_layout()
+
     save_figure(fig, name)
     plt.show()
 
 
 # %%
-payment_format = transactions["payment_format"]
-by_format = laundering_by(payment_format)
+by_format = laundering_by(transactions, "payment_format")
 by_format
 
 # %%
-plot_laundering_by(by_format, "Transactions by payment format", "eda-payment-format")
+plot_laundering_by(by_format, "Transactions by payment format", "p1-eda-payment-format")
 
 # %% [markdown]
-# Payment format is the strongest single signal so far. ACH carries only 12% of the transactions,
-# but 4,483 of the 5,177 laundering ones (87%), at a rate of 0.75%, about 7 times the overall
-# one. Reinvestment and wire transfers contain no laundering at all, and the other formats are
-# well below the average.
+# Payment format is the strongest single signal so far. ACH carries only 12% of the transactions
+# but 4,483 of the 5,177 laundering ones (87%), so its laundering rate of 0.75% is about 7 times
+# the overall rate. Reinvestment and wire transfers contain no laundering at all, and the other
+# formats are well below the average.
 
 # %% [markdown]
-# ### Currencies
+# ### 3.3. Currencies
 #
 # A transaction can be paid in one currency and received in another, which implies a currency
 # exchange:
 
 # %%
-cross_currency = ~same_currency
-print(f"Cross-currency transactions: {cross_currency.sum():,} ({cross_currency.mean():.2%})")
-print(f"Laundering among them: {is_laundering[cross_currency].sum()}")
+exchanges = transactions[transactions["cross_currency"]]
+exchange_share = len(exchanges) / len(transactions)
+exchange_laundering = exchanges["is_laundering"].sum()
+
+print(f"Cross-currency transactions: {len(exchanges):,} ({exchange_share:.2%})")
+print(f"Laundering among them: {exchange_laundering}")
 
 # %% [markdown]
-# In this simulation, laundering never changes currency. Real laundering often uses currency
-# exchange to obscure the trail, so this is more likely an artifact of the generator than a
-# pattern to rely on. It also means that grouping the laundering by the payment currency gives
-# the same counts as grouping it by the receiving one:
+# In this simulation, laundering never changes currency. Whether that's a pattern or a quirk of
+# the generator depends on who exchanges currency, which the cross-bank section examines. It also
+# means that grouping the laundering by the payment currency gives the same counts as grouping it
+# by the receiving one:
 
 # %%
-by_currency = laundering_by(currency)
+by_currency = laundering_by(transactions, "payment_currency")
 by_currency
 
 # %%
-plot_laundering_by(by_currency, "Transactions by payment currency", "eda-currency")
+plot_laundering_by(by_currency, "Transactions by payment currency", "p1-eda-currency")
 
 # %% [markdown]
-# US Dollar and Euro together cover 60% of the transactions. Laundering rates are close to the
-# overall one in most currencies, with a few exceptions: the Saudi Riyal has about 4 times the
-# overall rate, while the Shekel and Bitcoin have half of it or less. The Riyal's 374 laundering
-# transactions could come from just a few schemes, so we check how often typed and untyped
-# laundering use it, and how many attempts it appears in:
+# The US dollar and the euro together cover 60% of the transactions. Laundering rates are close to
+# the overall one in most currencies, with a few exceptions. The Saudi riyal has about 4 times the
+# overall rate, while the shekel and bitcoin have half of it or less. The riyal's 374 laundering
+# transactions could come from just a few attempts, so we count the attempts that use it:
 
 # %%
-riyal_attempts = patterns.loc[patterns["payment_currency"] == "Saudi Riyal", "attempt_id"]
-print(f"Attempts with a Saudi Riyal transaction: {riyal_attempts.nunique()} of {len(attempts)}")
-pd.crosstab(currency, kind, normalize="columns").loc["Saudi Riyal"].round(3)
+in_riyal = patterns["payment_currency"] == "Saudi Riyal"
+riyal_attempts = patterns.loc[in_riyal, "attempt_id"].nunique()
+print(f"Attempts with a Saudi Riyal transaction: {riyal_attempts} of {len(attempts)}")
 
 # %% [markdown]
-# Typed laundering uses the Riyal six times as often as legitimate transactions, across almost a
-# third of the attempts, while untyped laundering uses it about as often as legitimate ones. So
-# the high rate doesn't come from a few schemes, but from how the simulation's attempts pick their
-# currencies. Like the lack of cross-currency laundering, it's more likely an artifact of the
-# generator than a property of the currency.
+# We also compare how often each kind of transaction is paid in riyals:
+
+# %%
+paid_in_riyal = transactions["payment_currency"] == "Saudi Riyal"
+paid_in_riyal.groupby(transactions["kind"]).mean().round(3)
 
 # %% [markdown]
-# ### Banks
+# Typed laundering uses the riyal six times as often as legitimate transactions, across almost a
+# third of the attempts, while untyped laundering uses it about as often as legitimate ones. The
+# high rate therefore spreads over many attempts and comes from how the simulation's attempts pick
+# their currencies. Like the lack of cross-currency laundering, it's more likely an artifact of
+# the generator than a property of the currency.
+
+# %% [markdown]
+# ### 3.4. Banks
 #
-# There are over 30,000 bank IDs, so we look at the 15 banks that send the most transactions and
-# group the rest as "Other":
+# There are over 30,000 bank IDs, so we look at the 15 banks that send the most transactions:
 
 # %%
-from_bank = transactions["from_bank"]
-largest_banks = from_bank.value_counts().index[:15]
-by_bank = laundering_by(from_bank.where(from_bank.isin(largest_banks), "Other"))
+largest_banks = transactions["from_bank"].value_counts().index[:15]
+from_largest_banks = transactions[transactions["from_bank"].isin(largest_banks)]
+by_bank = laundering_by(from_largest_banks, "from_bank")
 by_bank
 
 # %%
-title = "Transactions sent by the 15 largest banks"
-plot_laundering_by(by_bank.drop("Other"), title, "eda-banks")
+plot_laundering_by(by_bank, "Transactions sent by the 15 largest banks", "p1-eda-banks")
 
 # %% [markdown]
-# Bank `070` stands out: it sends almost 9% of all transactions, several times more than any other
-# bank, while the rest of the volume is spread thinly across thousands of small banks. Among the
-# largest banks, laundering rates range from about a third to 1.6 times the overall rate, so none
-# of them concentrates laundering. The network section shows what's behind bank `070`.
+# Bank `070` stands out, since it sends almost 9% of all transactions, several times more than any
+# other bank. Among the largest banks, laundering rates range from about a third to 1.6 times the
+# overall rate, so none of them concentrates laundering. The network section shows what's behind
+# bank `070`.
 
 # %% [markdown]
-# ## Transaction network
+# ## 4. Transaction network
 #
 # Laundering schemes move money through several accounts, e.g., gathering it from many sources
-# (fan-in), spreading it out to many destinations (fan-out), or passing it around a cycle. How
-# accounts connect can therefore reveal laundering that no single transaction shows. In this
+# (_fan-in_), spreading it out to many destinations (_fan-out_), or passing it around a _cycle_.
+# How accounts connect can therefore reveal laundering that no single transaction shows. In this
 # section, we treat the transactions as a directed network, with accounts as nodes and
 # transactions as edges from the sender to the receiver.
 #
-# ### Accounts
+# ### 4.1. Accounts
 #
-# Account IDs are unique only within a bank, and a few of them appear at more than one bank:
-
+# Account IDs are unique only within a bank, so we identify an account by its (bank, account ID)
+# pair. We number the pairs of senders and receivers together, so that an account has the same
+# number on both sides:
 
 # %%
-def account_pairs(side: str) -> pd.MultiIndex:
-    """Return the (bank, account ID) pairs on one side ('from' or 'to') of every transaction."""
-    return pd.MultiIndex.from_frame(transactions[[f"{side}_bank", f"{side}_account"]])
+sender_pairs = pd.MultiIndex.from_frame(transactions[["from_bank", "from_account"]])
+receiver_pairs = pd.MultiIndex.from_frame(transactions[["to_bank", "to_account"]])
+numbers, accounts = sender_pairs.append(receiver_pairs).factorize()
 
+n = len(transactions)
+transactions["sender"] = numbers[:n]
+transactions["receiver"] = numbers[n:]
 
-# Number the (bank, account ID) pairs, so both sides of a transaction share one numbering
-numbers, accounts = account_pairs("from").append(account_pairs("to")).factorize()
-accounts.names = ["bank", "account"]
-sender = pd.Series(numbers[: len(transactions)], index=transactions.index)
-receiver = pd.Series(numbers[len(transactions) :], index=transactions.index)
+# %% [markdown]
+# An account's number is its row in a table of accounts, which this section fills step by step:
 
-banks_per_id = accounts.to_frame(index=False).groupby("account")["bank"].unique()
+# %%
+account_table = accounts.to_frame(index=False, name=["bank", "account"])
+account_table.head(3)
+
+# %% [markdown]
+# A few account IDs appear at more than one bank:
+
+# %%
+banks_per_id = account_table.groupby("account")["bank"].unique()
 banks_per_id[banks_per_id.map(len) > 1]
 
 # %% [markdown]
 # Each of these IDs belongs to two different accounts at two different banks, so counting IDs
-# alone would merge their activity. We therefore identify an account by its (bank, account ID)
-# pair and number the pairs, as above. With that, we count the accounts and banks that send
+# alone would merge their activity. The following function counts the accounts or banks that send
 # transactions, receive them, or both:
 
 
 # %%
-def count_roles(sending: pd.Series, receiving: pd.Series) -> dict[str, int]:
-    """Count the distinct values that send, receive, do both, and appear at all."""
-    sending, receiving = set(sending.unique()), set(receiving.unique())
+def count_roles(sending_side: pd.Series, receiving_side: pd.Series) -> dict[str, int]:
+    senders = set(sending_side)
+    receivers = set(receiving_side)
     return {
-        "senders": len(sending),
-        "receivers": len(receiving),
-        "both": len(sending & receiving),
-        "total": len(sending | receiving),
+        "senders": len(senders),
+        "receivers": len(receivers),
+        "both": len(senders & receivers),
+        "total": len(senders | receivers),
     }
 
 
+# %%
 pd.DataFrame({
-    "accounts": count_roles(sender, receiver),
+    "accounts": count_roles(transactions["sender"], transactions["receiver"]),
     "banks": count_roles(transactions["from_bank"], transactions["to_bank"]),
 })
 
 # %% [markdown]
-# The dataset's paper reports 515K accounts for HI-Small, which matches. The 8 shared IDs are lost
-# in that rounding, so it doesn't tell whether the paper counts pairs or IDs. Most accounts both
+# This matches the 515K accounts that the dataset's paper reports for HI-Small. Most accounts both
 # send and receive. Every bank sends transactions, but only about half of them receive any.
 
 # %% [markdown]
-# ### Self-transfers
+# ### 4.2. Self-transfers
 #
-# A self-transfer has the same account on both sides:
+# A _self-transfer_ has the same account on both sides:
 
 # %%
-self_transfer = (sender == receiver).rename("self_transfer")
-print(f"Self-transfers: {self_transfer.sum():,} ({self_transfer.mean():.1%} of all)")
-print(f"Laundering among them: {is_laundering[self_transfer].sum()}")
+transactions["self_transfer"] = transactions["sender"] == transactions["receiver"]
+
+self_transfers = transactions[transactions["self_transfer"]]
+self_transfer_share = len(self_transfers) / len(transactions)
+self_transfer_laundering = self_transfers["is_laundering"].sum()
+
+print(f"Self-transfers: {len(self_transfers):,} ({self_transfer_share:.1%} of all)")
+print(f"Laundering among them: {self_transfer_laundering}")
 
 # %% [markdown]
 # Their payment formats show what they are:
 
 # %%
-self_transfer_formats = payment_format[self_transfer]
-by_self_transfer_format = pd.DataFrame({
-    "self_transfers": self_transfer_formats.value_counts(),
-    "share_of_self_transfers": self_transfer_formats.value_counts(normalize=True),
-    "share_of_format": self_transfer.groupby(payment_format, observed=True).mean(),
-})
-by_self_transfer_format.sort_values("self_transfers", ascending=False).round(4)
+self_transfer_by_format = transactions.groupby("payment_format")["self_transfer"]
+formats = self_transfer_by_format.agg(self_transfers="sum", share_of_format="mean")
+formats["share_of_self_transfers"] = formats["self_transfers"] / len(self_transfers)
+formats.sort_values("self_transfers", ascending=False).round(4)
 
 # %% [markdown]
 # Reinvestment consists entirely of self-transfers and makes up 81% of them. Most of the rest are
@@ -707,28 +733,31 @@ by_self_transfer_format.sort_values("self_transfers", ascending=False).round(4)
 # laundering, we compare its self-transfers with its other transactions:
 
 # %%
-laundering_by([payment_format, self_transfer]).loc["ACH"]
+laundering_by(transactions, ["payment_format", "self_transfer"]).loc["ACH"]
 
 # %% [markdown]
 # Even within ACH, self-transfers are laundering over 50 times less often than other
 # transactions, so being a self-transfer tells something beyond the payment format.
 
 # %% [markdown]
-# ### Cross-bank transactions
+# ### 4.3. Cross-bank transactions
 #
 # A transaction can also move money to another bank. Self-transfers always stay within one bank,
-# so we split the transactions into three routes: self-transfers, transfers to another account at
-# the same bank, and transfers to another bank:
+# so we split the transactions into three _routes_: self-transfers, transfers to another account
+# at the same bank, and transfers to another bank:
 
 # %%
-route = pd.Series("other bank", index=transactions.index, name="route")
-route[transactions["from_bank"] == transactions["to_bank"]] = "same bank"
-route[self_transfer] = "self-transfer"
+same_bank = transactions["from_bank"] == transactions["to_bank"]
 
-by_route = laundering_by(route)
+transactions["route"] = "other bank"
+transactions.loc[same_bank, "route"] = "same bank"
+transactions.loc[transactions["self_transfer"], "route"] = "self-transfer"
+
+# %%
+by_route = laundering_by(transactions, "route")
 by_route["share_of_transactions"] = by_route["transactions"] / len(transactions)
 by_route["share_of_laundering"] = by_route["laundering"] / total_laundering
-by_route
+by_route.round(5)
 
 # %% [markdown]
 # Cross-bank transactions are the norm, 86% of all, and carry 98% of the laundering. That's mostly
@@ -739,215 +768,309 @@ by_route
 # The cross-currency transactions, which contain no laundering, take very different routes:
 
 # %%
-route[cross_currency].value_counts(normalize=True)
+transactions.loc[transactions["cross_currency"], "route"].value_counts(normalize=True)
 
 # %% [markdown]
-# None of them crosses banks, and 97% are self-transfers: in this simulation, exchanging currency
-# mostly means an account converting its own money.
+# None of them crosses banks, and 97% are self-transfers. In this simulation, exchanging currency
+# therefore mostly means an account converting its own money, and never a step of a laundering
+# scheme. The lack of cross-currency laundering is thus more likely an artifact of the generator
+# than a pattern to rely on.
 
 # %% [markdown]
-# ### Counterparties per account
+# ### 4.4. Counterparties per account
 #
-# The number of distinct accounts an account sends money to, or receives it from, is the simplest
-# description of its place in the network. Fan-in and fan-out schemes should show up as accounts
-# with many incoming or outgoing counterparties. We count each pair of different accounts once,
-# however many transactions it carries, and leave out self-transfers, since an account isn't its
-# own counterparty. We compare the accounts involved in laundering, i.e., on either side of at
-# least one laundering transaction, with the rest:
+# The number of distinct accounts that an account sends money to, or receives it from, is the
+# simplest description of its place in the network. Fan-in and fan-out schemes should show up as
+# accounts with many incoming or outgoing _counterparties_. We count each pair of different
+# accounts once, however many transactions it carries, and leave out self-transfers, since an
+# account isn't its own counterparty:
 
 # %%
-# One link per (sender, receiver) pair of different accounts
-links = pd.DataFrame({"sender": sender, "receiver": receiver})[~self_transfer].drop_duplicates()
+pairs = transactions.loc[~transactions["self_transfer"], ["sender", "receiver"]]
+links = pairs.drop_duplicates()
 
-involved = np.zeros(len(accounts), dtype=bool)  # Indexed by account number
-involved[sender[is_laundering]] = True
-involved[receiver[is_laundering]] = True
+account_table["in_counterparties"] = np.bincount(links["receiver"], minlength=len(account_table))
+account_table["out_counterparties"] = np.bincount(links["sender"], minlength=len(account_table))
 
-account_table = pd.DataFrame(
-    {
-        "in_counterparties": np.bincount(links["receiver"], minlength=len(accounts)),
-        "out_counterparties": np.bincount(links["sender"], minlength=len(accounts)),
-        "involved_in_laundering": involved,
-    },
-    index=accounts,
-)
-print(f"Accounts involved in laundering: {involved.sum():,} ({involved.mean():.1%})")
+# %% [markdown]
+# We compare the accounts _involved in laundering_, i.e., on either side of at least one
+# laundering transaction, with the rest:
 
-INVOLVEMENT = {False: "Other", True: "Involved in laundering"}
+# %%
+laundering = transactions[transactions["is_laundering"]]
+involved = pd.concat([laundering["sender"], laundering["receiver"]])
+account_table["involved_in_laundering"] = account_table.index.isin(involved)
+
+# %%
+involved_count = account_table["involved_in_laundering"].sum()
+involved_share = account_table["involved_in_laundering"].mean()
+print(f"Accounts involved in laundering: {involved_count:,} ({involved_share:.1%})")
+
+# %%
+involvement = {False: "Not involved", True: "Involved in laundering"}
+
+involved_labels = account_table["involved_in_laundering"].map(involvement)
 counterparties = account_table[["in_counterparties", "out_counterparties"]]
-groups = counterparties.groupby(account_table["involved_in_laundering"].map(INVOLVEMENT))
-pd.concat({
-    "share with at least one": groups.agg(lambda counts: (counts > 0).mean()),
+groups = counterparties.groupby(involved_labels)
+
+summary = {
+    "share with at least one": (counterparties > 0).groupby(involved_labels).mean(),
     "median": groups.median(),
     "99th percentile": groups.quantile(0.99),
     "max": groups.max(),
-}).round(2)
+}
+
+pd.concat(summary).round(2)
 
 # %% [markdown]
-# The two groups differ in size by a factor of 80, and the counts span four orders of magnitude,
-# so instead of a histogram, the chart below shows, for each count x, the share of accounts with
-# at least x counterparties. Both axes are logarithmic, which stretches out the long tails. Zero
-# can't be drawn on a log scale, so each curve starts at the share of accounts with at least one
-# counterparty in that direction.
+# The two groups differ in size by a factor of 80, and the counts span four orders of magnitude.
+# Instead of a histogram, the next plot therefore shows, for each count x, the share of accounts
+# with at least x counterparties:
 
 
 # %%
 def share_at_least(counts: pd.Series) -> pd.Series:
-    """For each positive value x in counts, the share of counts that are at least x."""
-    frequencies = counts[counts > 0].value_counts().sort_index()
-    return frequencies[::-1].cumsum()[::-1] / len(counts)
+    frequencies = counts[counts > 0].value_counts().sort_index(ascending=False)
+    return (frequencies.cumsum() / len(counts)).sort_index()
 
 
-fig, axes = plt.subplots(1, 2, figsize=(9, 3.5), sharey=True)
-for ax, direction, name in zip(axes, ["in", "out"], ["Incoming", "Outgoing"]):
-    for flag, group in account_table.groupby("involved_in_laundering"):
+# %% [markdown]
+# Both axes are logarithmic, which stretches out the long tails. Zero can't be drawn on a log
+# scale, so each curve starts at the share of accounts with at least one counterparty in that
+# direction. A dotted line marks the share of one involved account, so the steps near it hold
+# only one or two accounts:
+
+# %%
+one_account = 1 / involved_count
+high_volume_count = (account_table["out_counterparties"] >= 100).sum()
+
+fig, axes = plt.subplots(1, 2, figsize=(6.3, 2.8), sharex=True, sharey=True, layout="constrained")
+
+for ax, direction in zip(axes, ["in", "out"]):
+    for is_involved, group in account_table.groupby("involved_in_laundering"):
         shares = share_at_least(group[f"{direction}_counterparties"])
-        color, label = CLASS_COLORS[flag], f"{INVOLVEMENT[flag]} ({len(group):,})"
-        # Each step holds from just after the previous count up to and including this one
+        color = CLASS_COLORS[is_involved]
+        label = f"{involvement[is_involved]} ({len(group):,})"
         ax.step(shares.index, shares, where="pre", color=color, linewidth=2, label=label)
 
-    ax.set_xscale("log")
-    ax.set_yscale("log")
-    ax.xaxis.set_major_formatter(EngFormatter(sep=""))
-    ax.set_xlabel(f"{name} counterparties")
+    ax.axhline(one_account, color=COLOR_NEUTRAL, linestyle=":", linewidth=1)
 
+high_volume_label = f"{high_volume_count} high-volume accounts"
+high_volume_share = high_volume_count * one_account
+axes[1].annotate(
+    high_volume_label,
+    (350, high_volume_share),
+    xytext=(0, 3),
+    textcoords="offset points",
+    fontsize=7,
+    ha="center",
+)
+axes[1].annotate(
+    "1 involved account",
+    (350, one_account),
+    xytext=(0, -3),
+    textcoords="offset points",
+    fontsize=7,
+    ha="center",
+    va="top",
+)
+
+axes[0].set_xscale("log")
+axes[0].set_yscale("log")
+axes[0].xaxis.set_major_formatter(EngFormatter(sep=""))
+axes[0].yaxis.set_major_locator(LogLocator(numticks=10))
 axes[0].yaxis.set_major_formatter(lambda y, _: f"{y * 100:g}%")
-axes[0].set_ylabel("Share of accounts with at least x")
-axes[1].legend(frameon=False)
-fig.suptitle("Counterparties per account")
-fig.tight_layout()
 
-save_figure(fig, "eda-counterparties")
+axes[0].set_xlabel("Incoming counterparties")
+axes[1].set_xlabel("Outgoing counterparties")
+axes[0].set_ylabel("Share of accounts\nwith at least x")
+handles, labels = axes[0].get_legend_handles_labels()
+fig.legend(handles, labels, frameon=False, loc="outside lower center", ncols=2)
+fig.suptitle("Counterparties per account")
+
+save_figure(fig, "p1-eda-counterparties")
 plt.show()
 
 # %% [markdown]
-# Most accounts deal with very few others: the median account outside laundering has one
+# Most accounts deal with very few others, as the median account outside laundering has one
 # counterparty in each direction, and none of them has 100 or more. Accounts involved in
-# laundering have more counterparties at every level, especially incoming ones: 89% receive from
-# at least one other account, against 55% of the rest, and the top 1% receive from at least 28,
-# against 6. This is the fan-in of the schemes, gathering money from many sources.
-#
-# Outgoing counterparties differ less, except for the flat stretch in the laundering curve: a
-# handful of accounts send to hundreds or thousands of others, far beyond any other account. We
-# call accounts with at least 100 outgoing counterparties hubs:
+# laundering have more counterparties at every level, especially incoming ones. Of them, 89%
+# receive from at least one other account, against 55% of the rest, and the top 1% receive from
+# at least 28, against 6. Part of this is true by definition, since receiving one laundering
+# transaction makes an account involved. We therefore count each account's legitimate
+# transactions with other accounts:
 
 # %%
-is_hub = account_table["out_counterparties"] >= 100
-hubs = account_table[is_hub]
-sent_by_hub = is_hub.to_numpy()[sender]  # Account numbers are row positions in account_table
-from_070 = from_bank == "070"
+is_legitimate_link = ~transactions["is_laundering"] & ~transactions["self_transfer"]
+legitimate_links = transactions.loc[is_legitimate_link, ["sender", "receiver"]]
+sent = np.bincount(legitimate_links["sender"], minlength=len(account_table))
+received = np.bincount(legitimate_links["receiver"], minlength=len(account_table))
 
-print(f"Hubs: {len(hubs)}, all involved in laundering: {hubs['involved_in_laundering'].all()}")
-print(f"Banks of the hubs: {hubs.index.unique('bank').tolist()}")
-print(f"Bank 070's transactions sent by other accounts: {(~sent_by_hub[from_070]).sum()}")
-print(f"Laundering rate of hub transactions: {is_laundering[sent_by_hub].mean():.3%}")
-hubs.sort_values("out_counterparties", ascending=False)
+account_table["legitimate_transactions"] = sent + received
+account_table["receives_legitimately"] = received > 0
 
-# %% [markdown]
-# All 15 hubs belong to bank `070`, and they send all of its transactions, so they're why it
-# stood out among the banks. They send so many transactions that over 600 of them are laundering,
-# which makes the hubs involved in laundering. Their laundering rate, 0.14%, is only somewhat
-# above the overall 0.10%, so their extreme counts mostly reflect their volume.
+# %%
+legitimate_activity = account_table.groupby("involved_in_laundering").agg(
+    median_legitimate_transactions=("legitimate_transactions", "median"),
+    receives_legitimately=("receives_legitimately", "mean"),
+)
+legitimate_activity.rename(involvement).round(3)
 
 # %% [markdown]
-# ## Activity over time
+# Involved accounts make a median of 18 legitimate transactions, against 3 for the rest, and
+# 80.5% of them also receive legitimate payments from other accounts. Their higher counts partly
+# reflect how active these accounts are.
 #
-# Timing matters for two reasons: laundering may follow a different rhythm than legitimate
-# activity, and the models will be trained on earlier transactions and tested on later ones,
-# so  the data has to behave consistently over time. We look at activity p er day first, then
-# per hour of day.
+# Outgoing counterparties differ less, except for the flat stretch in the laundering curve, where
+# a handful of accounts send to hundreds or thousands of others. We call accounts with at least
+# 100 outgoing counterparties _high-volume accounts_:
+
+# %%
+high_volume = account_table[account_table["out_counterparties"] >= 100]
+high_volume.sort_values("out_counterparties", ascending=False)
+
+# %% [markdown]
+# All 15 high-volume accounts belong to bank `070` and are involved in laundering. We check
+# whether they send all of the bank's transactions, and how often their transactions are
+# laundering:
+
+# %%
+sent_by_high_volume = transactions["sender"].isin(high_volume.index)
+from_070 = transactions["from_bank"] == "070"
+
+other_senders = (from_070 & ~sent_by_high_volume).sum()
+high_volume_rate = transactions.loc[sent_by_high_volume, "is_laundering"].mean()
+
+print(f"Bank 070's transactions sent by other accounts: {other_senders}")
+print(f"Laundering rate of the high-volume accounts' transactions: {high_volume_rate:.3%}")
+
+# %% [markdown]
+# The high-volume accounts send all of bank `070`'s transactions, so they're why it stood out
+# among the banks. They send so many transactions that over 600 of them are laundering, which
+# makes all of them involved in laundering. Their laundering rate, 0.14%, is only somewhat above
+# the overall 0.10%, so their extreme counts mostly reflect their volume.
 #
-# ### Daily activity
+# ### 4.5. Receiver history
+#
+# The counts above cover all 18 days, so an account's count includes transactions made after any
+# given one of its transactions. A model scoring a transaction sees only the past, so we count
+# only earlier transactions. Days 1-10 hold the dataset's real activity, as section 5.2 shows, so
+# we take days 1-8 as the past and check how often a transaction on days 9-10 goes to a receiver
+# with no earlier incoming counterparty:
+
+# %%
+before_day_9 = (transactions["day"] <= 8) & ~transactions["self_transfer"]
+earlier_receivers = transactions.loc[before_day_9, "receiver"]
+days_9_10 = transactions.loc[transactions["day"].isin([9, 10]), ["receiver", "is_laundering"]]
+
+days_9_10["new_receiver"] = ~days_9_10["receiver"].isin(earlier_receivers)
+days_9_10.groupby("is_laundering")["new_receiver"].mean().round(3)
+
+# %% [markdown]
+# On days 9-10, 22% of laundering goes to a receiver with no earlier incoming counterparty,
+# against 2% of legitimate transactions, so a receiver without history is about 13 times as
+# common in laundering. Unlike the high-volume accounts, whose counts reflect volume rather than
+# laundering, this signal separates the classes, and a model can compute it when a transaction
+# arrives.
+
+# %% [markdown]
+# ## 5. Activity over time
+#
+# Timing matters for two reasons. Laundering may follow a different rhythm than legitimate
+# activity, and the models will be trained on earlier transactions and tested on later ones, so
+# the data has to behave consistently over time.
+#
+# ### 5.1. Daily activity
 #
 # The transactions span 18 days, from September 1 to 18, 2022. We count transactions and
 # laundering per day:
 
 # %%
-day = transactions["timestamp"].dt.normalize().rename("day")
-by_day = laundering_by(day).sort_index()
-by_day["weekday"] = by_day.index.day_name()
+by_day = laundering_by(transactions, "day").sort_index()
+by_day["weekday"] = [pd.Timestamp(2022, 9, day).day_name() for day in by_day.index]
 by_day
 
 # %% [markdown]
-# Volume drops sharply after day 10, so we look at days 1-10 and the tail, days 11-18, separately:
+# Volume drops sharply after day 10, so the plot shades days 11-18:
 
 # %%
-TAIL_START = pd.Timestamp("2022-09-11")
-in_tail = transactions["timestamp"] >= TAIL_START
-
-# %%
-HALF_DAY = pd.Timedelta(hours=12)
-first_day, last_day = by_day.index[0], by_day.index[-1]
 legitimate_per_day = by_day["transactions"] - by_day["laundering"]
+day_labels = [f"{day}\n{weekday[0]}" for day, weekday in by_day["weekday"].items()]
 
-fig, ax = plt.subplots(figsize=(8, 3.5))
-ax.plot(by_day.index, legitimate_per_day, color=LEGITIMATE_COLOR, marker="o", label="Legitimate")
-ax.plot(by_day.index, by_day["laundering"], color=LAUNDERING_COLOR, marker="o", label="Laundering")
+fig, ax = plt.subplots(figsize=(4.6, 3.1), layout="constrained")
+ax.plot(by_day.index, legitimate_per_day, color=COLOR_LEGITIMATE, marker="o", label="Legitimate")
+ax.plot(by_day.index, by_day["laundering"], color=COLOR_LAUNDERING, marker="o", label="Laundering")
+
+ax.axvspan(10.5, 18.5, color=COLOR_SHADE, zorder=0)
+ax.text(11, 0.9, "Days 11–18", va="center", transform=ax.get_xaxis_transform())
+
 ax.set_yscale("log")
 ax.yaxis.set_major_formatter(EngFormatter(sep=""))
+ax.set_xticks(by_day.index, day_labels)
+ax.set_xlim(0.5, 18.5)
+
+ax.set_xlabel("Day of September 2022")
 ax.set_ylabel("Transactions")
 ax.legend(frameon=False, loc="lower left")
-
-ax.set_xticks(by_day.index, [f"{d.day}\n{d:%a}" for d in by_day.index])
-ax.set_xlim(first_day - HALF_DAY, last_day + HALF_DAY)
-ax.set_xlabel("Day of September 2022")
-
-# Shade the tail
-ax.axvspan(TAIL_START - HALF_DAY, last_day + HALF_DAY, color="#f1f0ec", zorder=0)
-ax.text(TAIL_START, 0.9, "Days 11-18", va="center", transform=ax.get_xaxis_transform())
-
 ax.set_title("Transactions by day and class")
-save_figure(fig, "eda-daily-activity")
+
+save_figure(fig, "p1-eda-daily-activity")
 plt.show()
 
 # %% [markdown]
 # The two periods look very different:
 #
-# - **Days 1-10** hold almost all of the volume. Legitimate activity drops on weekends: about 480
-#   thousand transactions a day from Monday to Thursday, more on Fridays, and about 210 thousand
-#   on Saturdays and Sundays. Day 1 is an outlier with 1.1 million transactions, which the hour of
-#   day partly explains below.
+# - **Days 1-10** hold almost all of the volume. Legitimate activity runs at about 480 thousand
+#   transactions a day from Monday to Thursday and more on Fridays, but it drops to about 210
+#   thousand on Saturdays and Sundays. Day 1 is an outlier with 1.1 million transactions, which
+#   the hour of day partly explains below.
 # - **Days 11-18** (shaded) are a tail where normal activity has stopped. Volume collapses from
 #   hundreds of thousands of transactions a day to a few hundred and then a few dozen, while more
 #   than half of what remains is laundering.
 #
-# Laundering dips far less on weekends, so its rate roughly doubles there. With each weekday
-# appearing only once or twice, that's at most a hint that the weekend matters.
+# Laundering dips far less on weekends, so its rate roughly doubles there. Each weekday appears
+# only once or twice, though, so this is at most a hint that the weekend matters.
 
 # %% [markdown]
-# ### The day 11-18 tail
+# ### 5.2. The day 11-18 tail
 #
-# The tail holds very few transactions, but a large share of the laundering:
+# We split the transactions into two periods, days 1-10 and the _tail_, days 11-18. The tail
+# holds very few transactions, but a large share of the laundering:
 
 # %%
-tail_laundering = is_laundering[in_tail].sum()
-print(f"Transactions in the tail: {in_tail.sum():,} ({in_tail.mean():.3%} of all)")
-print(f"Laundering: {tail_laundering} ({is_laundering[in_tail].mean():.1%} of the tail)")
-print(f"Share of all laundering: {tail_laundering / total_laundering:.1%}")
-print(f"Paid by ACH: {(payment_format[in_tail] == 'ACH').mean():.0%}")
-print(f"Laundering on days 1-10: {total_laundering - tail_laundering:,}")
-print(f"Laundering rate on days 1-10: {is_laundering[~in_tail].mean():.3%}")
+transactions["period"] = pd.cut(transactions["day"], [0, 10, 18], labels=["days 1-10", "days 11-18"])
+
+# %%
+by_period = laundering_by(transactions, "period").sort_index()
+by_period["share_of_transactions"] = by_period["transactions"] / len(transactions)
+by_period["share_of_laundering"] = by_period["laundering"] / total_laundering
+by_period.round(5)
 
 # %% [markdown]
 # The dataset's creator explains the tail in a
-# [Kaggle discussion](https://www.kaggle.com/datasets/ealtman2019/ibm-transactions-for-anti-money-laundering-aml/discussion/427517):
-# the small datasets "contain only 10 days of 'real' data, from September 1 - 10, 2022", and the
+# [Kaggle discussion](https://www.kaggle.com/datasets/ealtman2019/ibm-transactions-for-anti-money-laundering-aml/discussion/427517).
+# The small datasets "contain only 10 days of 'real' data, from September 1 - 10, 2022", and the
 # later transactions exist "because some laundering patterns take multiple days to play out". The
-# data card likewise calls September 1-10 the "primary" period, and the paper lists HI-Small as
+# Kaggle data card likewise calls September 1-10 the "primary" period, and the paper lists HI-Small as
 # spanning 10 days. The attempts confirm this explanation:
 
 # %%
 attempts["duration_days"] = (attempts["end"] - attempts["start"]) / pd.Timedelta(days=1)
-attempts["reaches_tail"] = attempts["end"] >= TAIL_START
-
-print(f"Median attempt duration: {attempts['duration_days'].median():.1f} days")
-print(f"Longest attempt duration: {attempts['duration_days'].max():.1f} days")
-print(f"Attempts reaching the tail: {attempts['reaches_tail'].sum()} of {len(attempts)}")
-print(f"Attempts starting in the tail: {(attempts['start'] >= TAIL_START).sum()}")
-kind[in_tail].value_counts()
+attempts["reaches_tail"] = attempts["end"].dt.day > 10
 
 # %%
-tail_by_typology = attempts.groupby("typology", observed=True).agg(
+median_duration = attempts["duration_days"].median()
+longest_duration = attempts["duration_days"].max()
+reaching_tail = attempts["reaches_tail"].sum()
+starting_in_tail = (attempts["start"].dt.day > 10).sum()
+
+print(f"Median attempt duration: {median_duration:.1f} days")
+print(f"Longest attempt duration: {longest_duration:.1f} days")
+print(f"Attempts reaching the tail: {reaching_tail} of {len(attempts)}")
+print(f"Attempts starting in the tail: {starting_in_tail}")
+
+# %%
+tail_by_typology = attempts.groupby("typology").agg(
     attempts=("reaches_tail", "size"),
     reaching_tail=("reaches_tail", "sum"),
     median_duration_days=("duration_days", "median"),
@@ -955,27 +1078,36 @@ tail_by_typology = attempts.groupby("typology", observed=True).agg(
 tail_by_typology.sort_values("median_duration_days", ascending=False).round(1)
 
 # %% [markdown]
-# Every laundering transaction in the tail belongs to an attempt. Attempts take about 3 days in
-# the median and up to 8, so 109 of the 370 run past day 10, while only 7 start after it: the tail
-# is mostly the end of schemes that started earlier. Gather-scatter, the longest typology, has
-# over half of its attempts reaching the tail.
+# Attempts take about 3 days in the median and up to 8, so 109 of the 370 run past day 10, while
+# only 7 start after it. The tail is therefore mostly the end of attempts that started earlier.
+# Gather-scatter, the longest typology, has over half of its attempts reaching the tail.
 #
-# The same reply says the extra days "have no legitimate transactions", but 453 tail transactions
-# are labeled legitimate. Compared with the legitimate transactions on days 1-10, they don't look
-# like ordinary activity:
+# The tail's transactions by payment format and kind show the same:
 
 # %%
-flags = pd.DataFrame({
-    "between involved accounts": involved[sender] & involved[receiver],
-    "self-transfer": self_transfer,
-})
-period = np.where(in_tail, "days 11-18", "days 1-10")
-flags[~is_laundering].groupby(period[~is_laundering]).mean().T.round(3)
+tail = transactions[transactions["day"] > 10]
+pd.crosstab(tail["payment_format"], tail["kind"], margins=True)
 
 # %% [markdown]
-# All of them are between accounts involved in laundering, and most are self-transfers, unlike
-# on days 1-10. They're most likely unlabeled by-products of the schemes, so the whole tail
-# belongs to laundering rather than to normal activity. This causes three problems:
+# Every laundering transaction in the tail is typed and paid by ACH. The same reply says the extra
+# days "have no legitimate transactions", but 453 tail transactions are labeled legitimate. We
+# compare them with the legitimate transactions on days 1-10:
+
+# %%
+involved_accounts = account_table.index[account_table["involved_in_laundering"]]
+sender_involved = transactions["sender"].isin(involved_accounts)
+receiver_involved = transactions["receiver"].isin(involved_accounts)
+transactions["between_involved"] = sender_involved & receiver_involved
+
+# %%
+flag_columns = ["period", "between_involved", "self_transfer"]
+legitimate = transactions.loc[~transactions["is_laundering"], flag_columns]
+legitimate.groupby("period").mean().T.round(3)
+
+# %% [markdown]
+# All of them are between accounts involved in laundering, and most are self-transfers, unlike on
+# days 1-10. They're most likely unlabeled by-products of the attempts, so the whole tail belongs
+# to laundering. This causes three problems:
 #
 # - **Label leakage:** 59% of the tail transactions are laundering, against 0.09% on days 1-10,
 #   so any feature that encodes the absolute date leaks the label.
@@ -983,13 +1115,16 @@ flags[~is_laundering].groupby(period[~is_laundering]).mean().T.round(3)
 #   laundering rates of whatever groups it falls into.
 # - **Optimistic evaluation:** a chronological split puts the tail in the test set, where its
 #   laundering is easy to spot.
+
+# %% [markdown]
+# ### 5.3. Consequences of the tail
 #
-# The skew on the earlier results is small, though:
+# The skew on the earlier results is small, though. The following function recomputes the results
+# that the tail could shift:
 
 
 # %%
 def headline(rows: pd.DataFrame) -> pd.Series:
-    """Recompute the results of the earlier sections that the tail could shift."""
     rate = rows["is_laundering"].mean()
     laundering = rows[rows["is_laundering"]]
     riyal = rows[rows["payment_currency"] == "Saudi Riyal"]
@@ -1000,23 +1135,26 @@ def headline(rows: pd.DataFrame) -> pd.Series:
     })
 
 
-periods = {"all days": headline(transactions), "days 1-10": headline(transactions[~in_tail])}
+# %%
+days_1_10 = transactions[transactions["day"] <= 10]
+periods = {"all days": headline(transactions), "days 1-10": headline(days_1_10)}
+
 pd.DataFrame(periods).round(2)
 
 # %% [markdown]
-# None of the earlier conclusions change. Evaluation is affected more: the 60/20/20 split by time
-# that the data card recommends and the paper uses puts the whole tail in the test set.
+# None of the earlier conclusions change. Evaluation is affected more, since the 60/20/20 split
+# by time that the data card recommends and the paper uses puts the last 20% of the transactions,
+# and with them the whole tail, in the test set:
 
 # %%
-# The test set holds the last 20% of the transactions in time
 test_start = transactions["timestamp"].quantile(0.8)
 in_test = transactions["timestamp"] >= test_start
+test_laundering_days = transactions.loc[in_test & transactions["is_laundering"], "day"]
+tail_share = (test_laundering_days > 10).mean()
 
-test_laundering = is_laundering[in_test].sum()
-in_tail_share = is_laundering[in_test & in_tail].sum() / test_laundering
 print(f"Test set starts: {test_start}")
-print(f"Laundering in the test set: {test_laundering:,}")
-print(f"Share of it in the tail: {in_tail_share:.0%}")
+print(f"Laundering in the test set: {len(test_laundering_days):,}")
+print(f"Share of it in the tail: {tail_share:.0%}")
 
 # %% [markdown]
 # Over a third of the test set's laundering is in the tail, where it's easy to spot, so scores on
@@ -1027,48 +1165,54 @@ print(f"Share of it in the tail: {in_tail_share:.0%}")
 # splits, and never use the absolute date as a feature. This has two costs. Scores aren't directly
 # comparable with published benchmarks, so it's worth also reporting them on the 60/20/20 split,
 # marked as optimistic. And the attempts still running after day 10 are cut short. The rest of
-# this analysis still describes all 18 days, except for the hour of day, which uses days 1-10.
+# this analysis still describes all 18 days, except where it says otherwise.
 
 # %% [markdown]
-# ### Hour of day
+# ### 5.4. Hour of day
 #
 # Finally, we compare how each class spreads its transactions across the hours of days 1-10, with
 # the tail shown separately:
 
 # %%
-hour = transactions["timestamp"].dt.hour.rename("hour")
-primary = ~in_tail
+hour_shares = days_1_10.groupby("is_laundering")["hour"].value_counts(normalize=True)
+by_hour = hour_shares.unstack("is_laundering").rename(columns=CLASS_NAMES)
+by_hour["Tail"] = tail["hour"].value_counts(normalize=True)
 
-by_hour = pd.DataFrame({
-    "legitimate": hour[primary & ~is_laundering].value_counts(normalize=True),
-    "laundering": hour[primary & is_laundering].value_counts(normalize=True),
-    "tail": hour[in_tail].value_counts(normalize=True),
-}).sort_index()
-
-fig, ax = plt.subplots(figsize=(8, 3.5))
-ax.plot(by_hour["legitimate"], color=LEGITIMATE_COLOR, label="Legitimate, days 1-10")
-ax.plot(by_hour["laundering"], color=LAUNDERING_COLOR, label="Laundering, days 1-10")
-ax.plot(by_hour["tail"], color=NEUTRAL_COLOR, linestyle="--", label="All, days 11-18")
+# %%
+fig, ax = plt.subplots(figsize=(8, 3.5), layout="constrained")
+ax.plot(by_hour["Legitimate"], color=COLOR_LEGITIMATE, label="Legitimate, days 1–10")
+ax.plot(by_hour["Laundering"], color=COLOR_LAUNDERING, label="Laundering, days 1–10")
+ax.plot(by_hour["Tail"], color=COLOR_NEUTRAL, linestyle="--", label="All, days 11–18")
 
 ax.yaxis.set_major_formatter(PercentFormatter(1, decimals=0))
-ax.set_ylabel("Share of transactions")
 ax.set_xticks(range(0, 24, 2))
+
 ax.set_xlabel("Hour of day")
+ax.set_ylabel("Share of transactions")
 ax.legend(frameon=False)
 ax.set_title("Transactions by hour of day and class")
 
-save_figure(fig, "eda-hour-of-day")
+save_figure(fig, "p1-eda-hour-of-day")
 plt.show()
 
 # %% [markdown]
-# Legitimate transactions are spread evenly across the hours, except for a spike at midnight,
-# about three times the size of any other hour. Most of it comes from day 1:
+# Legitimate transactions are spread evenly across the hours, except for a spike at midnight:
 
 # %%
-at_midnight = (hour == 0)[primary].groupby(day[primary])
+midnight_share = by_hour.loc[0, "Legitimate"]
+other_hours_share = by_hour["Legitimate"].drop(0).max()
+
+print(f"Legitimate transactions at midnight: {midnight_share:.1%}")
+print(f"Largest share of any other hour: {other_hours_share:.1%}")
+
+# %% [markdown]
+# Midnight holds about three times the share of any other hour. Most of it comes from day 1:
+
+# %%
+at_midnight = (days_1_10["hour"] == 0).groupby(days_1_10["day"])
 midnight = at_midnight.agg(transactions="size", at_midnight="sum", share_at_midnight="mean")
 midnight["outside_midnight"] = midnight["transactions"] - midnight["at_midnight"]
-midnight
+midnight.round(3)
 
 # %% [markdown]
 # Almost a third of day 1's transactions fall at midnight. Even outside midnight, though, days 1
@@ -1080,28 +1224,35 @@ midnight
 # rate per hour varies as follows:
 
 # %%
-rate_by_hour = is_laundering[primary].groupby(hour[primary]).mean().drop(0)
-print(f"Lowest laundering rate: {rate_by_hour.min():.3%}, at {rate_by_hour.idxmin()}:00")
-print(f"Highest laundering rate: {rate_by_hour.max():.3%}, at {rate_by_hour.idxmax()}:00")
+rate_by_hour = days_1_10.groupby("hour")["is_laundering"].mean().drop(0)
+lowest_rate = rate_by_hour.min()
+highest_rate = rate_by_hour.max()
+lowest_hour = rate_by_hour.idxmin()
+highest_hour = rate_by_hour.idxmax()
+
+print(f"Lowest laundering rate: {lowest_rate:.3%}, at {lowest_hour}:00")
+print(f"Highest laundering rate: {highest_rate:.3%}, at {highest_hour}:00")
 
 # %% [markdown]
-# The rate more than doubles from night to midday, a moderate signal. It's partly an artifact,
-# though, like the lack of cross-currency laundering: real payments aren't this flat across the
-# day. The tail follows the laundering curve, only more sharply.
+# The rate more than doubles from night to midday, which is a moderate signal. Real legitimate
+# activity follows business hours, though, while the simulated one is flat apart from midnight,
+# which exaggerates any daytime peak of laundering. Section 6.4 traces where the peak comes from.
+# The tail follows the laundering curve, only more sharply, since most of it is typed laundering.
 
 # %% [markdown]
-# ## Laundering typologies
+# ## 6. Laundering typologies
 #
 # The patterns file groups the typed laundering, 62% of the total, into attempts of eight
-# typologies. They show what the schemes look like, and later, which of them a model catches.
+# typologies. They show what the attempts look like, and give a natural breakdown of a model's
+# errors.
 #
-# ### Attempts per typology
+# ### 6.1. Attempts per typology
 #
-# For each typology, we count its attempts and transactions, and the share of all laundering it
-# accounts for:
+# For each typology, we count its attempts and transactions, and the share of all laundering that
+# it accounts for:
 
 # %%
-by_typology = attempts.groupby("typology", observed=True).agg(
+by_typology = attempts.groupby("typology").agg(
     attempts=("transactions", "size"),
     transactions=("transactions", "sum"),
 )
@@ -1110,18 +1261,19 @@ by_typology = by_typology.sort_values("transactions", ascending=False)
 by_typology.round(3)
 
 # %%
-fig, axes = plt.subplots(1, 2, figsize=(8, 3), sharey=True)
-labels = by_typology.index.astype(str)
-for ax, column in zip(axes, ["attempts", "transactions"]):
-    ax.barh(labels, by_typology[column], color=LAUNDERING_COLOR, height=0.7)
-    ax.set_xlabel(column.capitalize())
-    ax.grid(axis="y", visible=False)
+fig, axes = plt.subplots(1, 2, figsize=(8, 3), sharey=True, layout="constrained")
+axes[0].barh(by_typology.index, by_typology["attempts"], color=COLOR_LAUNDERING, height=0.7)
+axes[1].barh(by_typology.index, by_typology["transactions"], color=COLOR_LAUNDERING, height=0.7)
 
 axes[0].invert_yaxis()
-fig.suptitle("Laundering attempts and transactions by typology")
-fig.tight_layout()
+axes[0].grid(axis="y", visible=False)
+axes[1].grid(axis="y", visible=False)
 
-save_figure(fig, "eda-typologies")
+axes[0].set_xlabel("Attempts")
+axes[1].set_xlabel("Transactions")
+fig.suptitle("Laundering attempts and transactions by typology")
+
+save_figure(fig, "p1-eda-typologies")
 plt.show()
 
 # %% [markdown]
@@ -1130,34 +1282,36 @@ plt.show()
 # laundering, while random contributes 191, under 4%. Cycle has the most attempts but only the
 # sixth most transactions. The differences come from the size of the attempts.
 #
-# ### Attempt sizes
+# ### 6.2. Attempt sizes
 #
 # An attempt's size is the number of transactions in it:
 
 # %%
-sizes = attempts.groupby("typology", observed=True)["transactions"]
+sizes = attempts.groupby("typology")["transactions"]
 sizes.agg(["min", "median", "max"]).reindex(by_typology.index)
 
 # %%
 all_sizes = range(1, attempts["transactions"].max() + 1)
 
-fig, axes = plt.subplots(len(by_typology), 1, figsize=(8, 6), sharex=True, sharey=True)
+fig, axes = plt.subplots(8, 1, figsize=(8, 6), sharex=True, sharey=True, layout="constrained")
+
 for ax, typology in zip(axes, by_typology.index):
     typology_sizes = sizes.get_group(typology)
-    counts = typology_sizes.value_counts().reindex(all_sizes, fill_value=0)
-    ax.bar(counts.index, counts, color=LAUNDERING_COLOR, width=0.8)
-    ax.axvline(typology_sizes.median(), color=NEUTRAL_COLOR, linestyle="--", linewidth=1)
+    size_counts = typology_sizes.value_counts().reindex(all_sizes, fill_value=0)
+
+    ax.bar(size_counts.index, size_counts, color=COLOR_LAUNDERING, width=0.8)
+    ax.axvline(typology_sizes.median(), color=COLOR_NEUTRAL, linestyle="--", linewidth=1)
     ax.text(0.99, 0.8, typology, transform=ax.transAxes, ha="right", fontsize=9)
     ax.grid(axis="x", visible=False)
     ax.set_yticks([0, 10])
 
-axes[-1].set_xticks([1, *range(4, all_sizes[-1] + 1, 4)])
+axes[-1].set_xticks([1, 4, 8, 12, 16, 20, 24, 28, 32])
+
 axes[-1].set_xlabel("Transactions per attempt")
 fig.supylabel("Attempts")
 fig.suptitle("Number of attempts of each size, by typology (dashed line: median)")
-fig.tight_layout()
 
-save_figure(fig, "eda-attempt-sizes")
+save_figure(fig, "p1-eda-attempt-sizes")
 plt.show()
 
 # %% [markdown]
@@ -1166,53 +1320,78 @@ plt.show()
 # most 16. Within each typology, sizes spread widely instead of clustering around a typical value.
 #
 # The tall bars at sizes 1 and 2 suggest that many attempts are too small to show the shape their
-# typology names. For each typology, we count the attempts with a single transaction, and those
-# that involve at most two accounts:
+# typology names. We take the accounts on both sides of each pattern row, as numbered in the
+# network section, and count the accounts of each attempt:
 
 # %%
-# The accounts on both sides of each pattern row, numbered as in the network section
-attempt_links = patterns[["attempt_id"]].copy()
-attempt_links["sender"] = sender[patterns.index]
-attempt_links["receiver"] = receiver[patterns.index]
+attempt_links = patterns[["attempt_id"]].join(transactions[["sender", "receiver"]])
 
-# Every account of each attempt once, whichever side it's on
-attempt_accounts = attempt_links.melt("attempt_id", value_name="account")
-attempt_accounts = attempt_accounts.drop_duplicates(["attempt_id", "account"])
-attempts["accounts"] = attempt_accounts.groupby("attempt_id").size()
+sides = attempt_links.melt("attempt_id", value_name="account")
+attempts["accounts"] = sides.groupby("attempt_id")["account"].nunique()
 
-small_attempts = pd.DataFrame({
-    "one_transaction": attempts["transactions"] == 1,
-    "at_most_two_accounts": attempts["accounts"] <= 2,
-})
-two_accounts = small_attempts["at_most_two_accounts"].sum()
-print(f"Attempts with at most two accounts: {two_accounts} of {len(attempts)}")
-small_attempts.groupby(attempts["typology"], observed=True).sum().reindex(by_typology.index)
+# %% [markdown]
+# An attempt also makes a _round trip_ if two of its accounts send money to each other, which we
+# find by matching each link between two accounts with its reverse:
+
+# %%
+between_accounts = attempt_links["sender"] != attempt_links["receiver"]
+distinct_links = attempt_links[between_accounts].drop_duplicates()
+
+reversed_links = distinct_links.rename(columns={"sender": "receiver", "receiver": "sender"})
+round_trips = distinct_links.merge(reversed_links)["attempt_id"]
+
+# %% [markdown]
+# For each typology, we count the attempts with a single transaction, those that involve at most
+# two accounts, and those of the latter that make a round trip:
+
+# %%
+attempts["one_transaction"] = attempts["transactions"] == 1
+attempts["at_most_two_accounts"] = attempts["accounts"] <= 2
+attempts["round_trip"] = attempts["at_most_two_accounts"] & attempts.index.isin(round_trips)
+
+# %%
+two_account_attempts = attempts["at_most_two_accounts"].sum()
+print(f"Attempts with at most two accounts: {two_account_attempts} of {len(attempts)}")
+
+small_columns = ["one_transaction", "at_most_two_accounts", "round_trip"]
+attempts.groupby("typology")[small_columns].sum().reindex(by_typology.index)
 
 # %% [markdown]
 # About a quarter of the attempts involve only two accounts. In bipartite, fan-in, fan-out, and
 # random attempts, these are single transactions, which look like any other transfer. In the
-# other typologies, they're several transactions between the same two accounts. Neither shows
-# the typology's shape, so detecting these attempts has to rely on the transactions themselves,
-# e.g., their amounts and timing, rather than on the network around them.
+# other typologies, they're several transactions between the same two accounts, and they all
+# send money there and back, except for half of the gather-scatter ones. For the 14 cycles, this is still the typology's shape, a
+# loop between two accounts. The other 74 attempts don't show their typology's shape, so
+# detecting them has to rely on the transactions themselves, e.g., their amounts and timing, or
+# on the money's return to its sender.
 #
-# ### Shapes
+# ### 6.3. Shapes
 #
-# To see the typologies' shapes, we draw an attempt of median size from each as a directed graph,
-# with accounts as nodes and transactions as edges.
+# To see the typologies' shapes, we draw an attempt of median size from each, the first one if
+# there are several:
 
 # %%
-# An attempt of median size in each typology, the first one if there are several
-examples = sizes.apply(lambda group: (group - group.median()).abs().idxmin())
+attempts["distance_to_median"] = (attempts["transactions"] - sizes.transform("median")).abs()
+examples = attempts.groupby("typology")["distance_to_median"].idxmin()
+
+# %% [markdown]
+# Each attempt becomes a directed graph, with accounts as nodes and transactions as edges:
 
 
+# %%
 def attempt_graph(attempt_id: int) -> nx.DiGraph:
-    """Build an attempt's directed graph, with account numbers as nodes."""
-    links = attempt_links[attempt_links["attempt_id"] == attempt_id]
-    return nx.DiGraph(list(zip(links["sender"], links["receiver"])))
+    attempt = attempt_links[attempt_links["attempt_id"] == attempt_id]
+    return nx.from_pandas_edgelist(attempt, "sender", "receiver", create_using=nx.DiGraph)
 
 
+# %% [markdown]
+# The layout places the accounts in columns by how far the money has traveled, and sorts each
+# column by the mean height of the accounts that pay into it, which decreases edge crossings.
+# Cycles go on a circle instead:
+
+
+# %%
 def flow_layout(graph: nx.DiGraph) -> dict[int, tuple[float, float]]:
-    """Place accounts in columns by how far the money has traveled, or on a circle for cycles."""
     flow = graph.copy()
     flow.remove_edges_from(list(nx.selfloop_edges(graph)))
     if not nx.is_directed_acyclic_graph(flow):
@@ -1220,37 +1399,39 @@ def flow_layout(graph: nx.DiGraph) -> dict[int, tuple[float, float]]:
 
     positions = {}
 
-    def height(node: int) -> float:
-        """The mean height of the accounts paying into a node, so edges don't cross."""
-        senders = [positions[sender][1] for sender in flow.predecessors(node)]
-        return np.mean(senders) if senders else 0
+    def payer_height(node: int) -> float:
+        heights = [positions[payer][1] for payer in flow.predecessors(node)]
+        return np.mean(heights) if heights else 0
 
     for x, column in enumerate(nx.topological_generations(flow)):
-        for i, node in enumerate(sorted(column, key=height, reverse=True)):
+        ordered = sorted(column, key=payer_height, reverse=True)
+        for i, node in enumerate(ordered):
             positions[node] = (x, (len(column) - 1) / 2 - i)
+
     return positions
 
 
 # %%
-NODE_STYLE = {"node_size": 40, "node_color": "white", "edgecolors": NEUTRAL_COLOR}
-EDGE_STYLE = {"node_size": 40, "edge_color": LAUNDERING_COLOR, "width": 1.2, "arrowsize": 8}
+NODE_STYLE = {"node_size": 25, "node_color": "white", "edgecolors": COLOR_NEUTRAL}
+EDGE_STYLE = {"node_size": 25, "edge_color": COLOR_LAUNDERING, "width": 1.2, "arrowsize": 7}
 
-fig, axes = plt.subplots(2, 4, figsize=(10, 5.5))
+fig, axes = plt.subplots(2, 4, figsize=(6.3, 3.6), layout="constrained")
+
 for ax, typology in zip(axes.flat, by_typology.index):
     attempt_id = examples[typology]
     graph = attempt_graph(attempt_id)
     positions = flow_layout(graph)
+    name = typology.capitalize()
+    size = attempts.loc[attempt_id, "transactions"]
+
     nx.draw_networkx_nodes(graph, positions, ax=ax, **NODE_STYLE)
     nx.draw_networkx_edges(graph, positions, ax=ax, **EDGE_STYLE)
-
-    size = attempts.loc[attempt_id, "transactions"]
-    ax.set_title(f"{typology} (attempt {attempt_id})\n{size} transactions", fontsize=9)
+    ax.set_title(f"{name}\n{size} transactions", fontsize=8)
     ax.axis("off")
 
 fig.suptitle("One laundering attempt of each typology")
-fig.tight_layout()
 
-save_figure(fig, "eda-attempt-graphs")
+save_figure(fig, "p1-eda-attempt-graphs")
 plt.show()
 
 # %% [markdown]
@@ -1267,47 +1448,45 @@ plt.show()
 # To check that these shapes are typical, we find the most counterparties of any account within
 # each attempt, counted as in the network section:
 
+# %%
+in_counts = distinct_links.groupby(["attempt_id", "receiver"]).size()
+out_counts = distinct_links.groupby(["attempt_id", "sender"]).size()
+
+attempts["most_in_counterparties"] = in_counts.groupby("attempt_id").max()
+attempts["most_out_counterparties"] = out_counts.groupby("attempt_id").max()
 
 # %%
-def most_counterparties(side: str) -> pd.Series:
-    """The most counterparties of any account in each attempt, on one side of the links."""
-    not_self = attempt_links["sender"] != attempt_links["receiver"]
-    pairs = attempt_links[not_self].drop_duplicates()
-    return pairs.groupby(["attempt_id", side]).size().groupby("attempt_id").max()
-
-
-most = pd.DataFrame({
-    "most_in_counterparties": most_counterparties("receiver"),
-    "most_out_counterparties": most_counterparties("sender"),
-})
-most.groupby(attempts["typology"], observed=True).max().reindex(by_typology.index)
+most_columns = ["most_in_counterparties", "most_out_counterparties"]
+attempts.groupby("typology")[most_columns].max().reindex(by_typology.index)
 
 # %% [markdown]
 # Within bipartite, stack, cycle, and random attempts, no account pays or is paid by more than one
-# other account. So only the hub typologies raise an account's counterparty counts, which the
-# network section found to be higher for accounts involved in laundering. The others show up only
-# as chains or separate pairs of transactions, which features would have to follow from account
-# to account.
+# other account. Only the hub typologies therefore raise an account's counterparty counts, which
+# the network section found to be higher for accounts involved in laundering. The others show up
+# only as chains or separate pairs of transactions, which features would have to follow from
+# account to account.
 #
-# ### Laundering without a typology
+# ### 6.4. Laundering without a typology
 #
 # The other 38% of the laundering belongs to no attempt. We compare this untyped laundering with
 # typed laundering and with legitimate transactions, starting with payment formats:
 
 # %%
-format_counts = pd.crosstab(payment_format, kind)
+format_counts = pd.crosstab(transactions["payment_format"], transactions["kind"])
 format_shares = format_counts / format_counts.sum()
 pd.concat({"transactions": format_counts, "share": format_shares}, axis=1).round(3)
 
 # %% [markdown]
 # Typed laundering is all ACH, except for a single Bitcoin transaction. Untyped laundering is
-# mostly ACH too, but over a third of it is paid by cheque, credit card, cash, or Bitcoin. So the
-# laundering in every format other than ACH is untyped, apart from that one transaction.
+# mostly ACH too, but over a third of it is paid by cheque, credit card, cash, or Bitcoin. Apart
+# from that one transaction, the laundering in every format other than ACH is therefore untyped.
 #
 # We compare amounts within each currency, as before, through the ratios of the median amounts:
 
 # %%
-kind_medians = amount_paid.groupby([currency, kind], observed=True).median().unstack()
+by_currency_and_kind = transactions.groupby(["payment_currency", "kind"])
+kind_medians = by_currency_and_kind["amount_paid"].median().unstack()
+
 median_ratios = pd.DataFrame({
     "typed / untyped": kind_medians["typed"] / kind_medians["untyped"],
     "untyped / legitimate": kind_medians["untyped"] / kind_medians["legitimate"],
@@ -1317,7 +1496,8 @@ median_ratios.sort_values("typed / untyped").round(2)
 # %% [markdown]
 # In every currency, the median untyped laundering transaction is smaller than the median typed
 # one, by a factor of 1.5-5.8, but still larger than the median legitimate one, by a factor of
-# 1.8-3.5. The chart below compares the full US Dollar distributions and the hours of day:
+# 1.8-3.5. The next plot compares the full US dollar distributions and the hours of day on days
+# 1-10:
 
 # %%
 KIND_NAMES = {
@@ -1326,56 +1506,59 @@ KIND_NAMES = {
     "untyped": "Laundering, untyped",
 }
 KIND_COLORS = {
-    "legitimate": LEGITIMATE_COLOR,
-    "typed": LAUNDERING_COLOR,
-    "untyped": UNTYPED_COLOR,
+    "legitimate": COLOR_LEGITIMATE,
+    "typed": COLOR_LAUNDERING,
+    "untyped": "#1baf7a",
 }
 
-hour_shares = pd.crosstab(hour[primary], kind[primary], normalize="columns")
+kind_hours = pd.crosstab(days_1_10["hour"], days_1_10["kind"], normalize="columns")
 
-fig, (amount_ax, hour_ax) = plt.subplots(1, 2, figsize=(10, 3.5))
-for name, amounts in amount_paid[in_usd].groupby(kind[in_usd], observed=True):
-    plot_shares(amount_ax, amounts, color=KIND_COLORS[name], label=KIND_NAMES[name])
-    hour_ax.plot(hour_shares[name], color=KIND_COLORS[name], linewidth=2)
+fig, (amount_ax, hour_ax) = plt.subplots(1, 2, figsize=(6.3, 2.6), layout="constrained")
+
+for kind, rows in usd.groupby("kind"):
+    color = KIND_COLORS[kind]
+    plot_shares(amount_ax, rows["amount_paid"], color, KIND_NAMES[kind])
+    hour_ax.plot(kind_hours[kind], color=color, linewidth=2)
 
 amount_ax.set_xscale("log")
+amount_ax.set_xticks([1e-2, 1e1, 1e4, 1e7, 1e10], ["0.01", "10", "10k", "10M", "10B"])
 amount_ax.yaxis.set_major_formatter(PercentFormatter(1, decimals=0))
+hour_ax.yaxis.set_major_locator(MaxNLocator(3))
+hour_ax.yaxis.set_major_formatter(PercentFormatter(1, decimals=0))
+hour_ax.set_xticks(range(0, 24, 4))
+
 amount_ax.set_xlabel("Amount paid (USD)")
 amount_ax.set_ylabel("Share of transactions")
-amount_ax.set_title("US Dollar amounts")
-amount_ax.legend(frameon=False, loc="upper left")
-
-hour_ax.yaxis.set_major_formatter(PercentFormatter(1, decimals=0))
-hour_ax.set_xticks(range(0, 24, 2))
 hour_ax.set_xlabel("Hour of day")
-hour_ax.set_title("Hour of day, days 1-10")
-
+hour_ax.set_ylabel("Share of transactions")
+fig.legend(frameon=False, loc="outside lower center", ncols=3)
 fig.suptitle("Typed and untyped laundering compared with legitimate transactions")
-fig.tight_layout()
-save_figure(fig, "eda-untyped-laundering")
+
+save_figure(fig, "p1-eda-untyped-laundering")
 plt.show()
 
 # %% [markdown]
 # Typed laundering forms the narrow peak below 20,000 USD that the amounts section found for
 # laundering, while untyped amounts spread further down, toward legitimate ones. Untyped
 # laundering is also spread evenly across the hours, like legitimate activity, while typed
-# laundering peaks around midday and dips at night. So the hour-of-day signal comes from the
-# attempts, and so does most of ACH's high laundering rate.
+# laundering peaks around midday and dips at night. The hour-of-day signal therefore comes from
+# the attempts, i.e., from how the generator schedules them, so it's likely an artifact. Most of
+# ACH's high laundering rate also comes from the attempts.
 #
 # Untyped laundering thus looks much more like ordinary activity, even though its amounts are
-# larger and most of it is still ACH. This fits the dataset's paper: besides the patterns, the
+# larger and most of it is still ACH. This fits the dataset's paper. Besides the patterns, the
 # simulation makes some laundering happen "naturally", e.g., "a criminal boss launders money by
 # paying employees, buying supplies, etc.", which its appendix calls "integration transactions
 # disguised as other activities". These transactions are probably the hardest to detect.
 
 # %% [markdown]
-# ## Success criteria
+# ## 7. Success criteria
 #
-# To judge the models against targets set before any modeling, the objectives need measurable
+# To judge the models against targets set before any modeling, the product needs measurable
 # success criteria. As in the CRISP-ML(Q) process model, we set them at three levels: business,
 # ML, and economic. Like the models, they apply to days 1-10.
 #
-# ### Analyst capacity
+# ### 7.1. Analyst capacity
 #
 # The business criterion depends on how many alerts analysts can review in a day, which the data
 # doesn't tell. We assume that:
@@ -1387,142 +1570,149 @@ plt.show()
 #   review several alerts on the same account as one case.
 
 # %%
+# Number of analysts in the team.
 ANALYSTS = 40
-ALERTS_PER_ANALYST = 25  # Per day
-HOURS_PER_ANALYST = 8  # Per day
-ALERT_BUDGET = ANALYSTS * ALERTS_PER_ANALYST  # Alerts per day
 
-primary_days = by_day[by_day.index < TAIL_START]
-laundering_per_day = primary_days["laundering"]
-alerted_share = ALERT_BUDGET / primary_days["transactions"]
+# Alerts that one analyst reviews in a day.
+ALERTS_PER_ANALYST = 25
 
-print(f"Alert budget: {ALERT_BUDGET:,} alerts a day")
-print(f"Share of a day's transactions: {alerted_share.min():.2%}-{alerted_share.max():.2%}")
-print(f"Laundering per day: {laundering_per_day.min()}-{laundering_per_day.max()}")
+# Hours that one analyst works in a day.
+HOURS_PER_ANALYST = 8
+
+# Alerts that the team reviews in a day.
+CAPACITY = ANALYSTS * ALERTS_PER_ANALYST
 
 # %% [markdown]
-# The budget covers only 0.1-0.5% of a day's transactions, but every day has fewer laundering
-# transactions than that, so a perfect ranking would put all of them in front of the analysts.
-#
-# ### Criteria
-#
-# | Level    | Criterion                               | Target                           |
-# | -------- | --------------------------------------- | -------------------------------- |
-# | Business | Alerts per day at the alert threshold   | At most 1,000 on every test day  |
-# | ML       | Recall at the alert threshold           | At least 50%                     |
-# | ML       | PR-AUC                                  | Above a baseline on raw columns  |
-# | ML       | Minority-class F1 on the 60/20/20 split | At least 50% (paper: 62.9-63.2%) |
-#
-# **Business.** In operation, transactions are scored as they arrive and alerted when their score
-# passes a threshold fixed in advance. A fixed threshold raises more alerts on busy days than on
-# quiet ones, so it has to keep every day within the analysts' capacity. Choosing the threshold
-# itself is a later step.
-#
-# **Machine learning.** Accuracy is meaningless at this imbalance, so the ML criteria measure the ranking:
-#
-# - Recall at the alert threshold is what the analysts actually get: the share of the laundering
-#   that reaches them. The 50% target reflects the typologies section: typed laundering, 62% of
-#   the total, carries most of the signal found here, while untyped laundering looks much like
-#   ordinary activity.
-# - PR-AUC summarizes the ranking over all thresholds, so it's the main metric for comparing
-#   models and feature sets. A random ranking scores the laundering rate, 0.089% on days 1-10, and
-#   a model on the raw columns sets a stricter baseline.
-# - Minority-class F1 is what the dataset's paper reports. Its best models, gradient boosting on
-#   graph features mined by a dedicated preprocessor, reach 62.86% (LightGBM) and 63.23%
-#   (XGBoost) on HI-Small. Our features will be simpler, so the target is lower. This split puts
-#   the tail in the test set, so these scores are optimistic and serve only for comparison.
-#
-# **Economic.** An alert costs analyst time, and the team's cost is fixed by its size. A missed
-# laundering transaction costs far more: the money reaches criminals, and a bank whose monitoring
-# fails faces fines, remediation, and reputational damage. Neither cost can be priced from this
-# data, but the asymmetry is enough to set the strategy: the threshold should be as low as the
-# capacity allows, rather than where the model is most confident, e.g., at the best F1. For
-# illustration, this is the analyst time per laundering transaction found at the recall target:
+# This gives a _capacity_ of 1,000 alerts a day, which we compare with the daily volume and
+# laundering on days 1-10:
 
 # %%
-RECALL_TARGET = 0.5
-
-found_per_day = RECALL_TARGET * laundering_per_day.mean()
-hours_per_found = ANALYSTS * HOURS_PER_ANALYST / found_per_day
-print(f"Laundering found per day: {found_per_day:.0f}")
-print(f"Analyst-hours per laundering transaction found: {hours_per_found:.1f}")
+daily = by_day.loc[1:10, ["transactions", "laundering"]]
+daily["capacity_share"] = CAPACITY / daily["transactions"]
+daily.agg(["min", "max"]).round(4)
 
 # %% [markdown]
-# A better ranking lowers this cost. All the criteria can be computed from what the modeling will
-# produce: a score, timestamp, and label for each test transaction, plus the alert threshold.
+# The capacity covers only 0.1-0.5% of a day's transactions, but every day has fewer laundering
+# transactions than that, so a perfect ranking would put all of them in front of the analysts.
+#
+# ### 7.2. Recall target
+#
+# The share of the laundering that reaches the analysts, the recall at the alert threshold, is
+# what they actually get. The typologies section found that typed laundering carries most of the
+# signal, while untyped laundering looks much like ordinary activity. The target should therefore
+# be within reach of a ranking that finds the typed laundering:
+
+# %%
+# Minimum share of the laundering that the team must find.
+RECALL_TARGET = 0.5
+
+# %%
+laundering_1_10 = days_1_10[days_1_10["is_laundering"]]
+untyped_share = (laundering_1_10["kind"] == "untyped").mean()
+typed_count = (laundering_1_10["kind"] == "typed").sum()
+typed_recall = RECALL_TARGET * len(laundering_1_10) / typed_count
+
+print(f"Untyped share of laundering on days 1-10: {untyped_share:.0%}")
+print(f"Typed recall the target needs if no untyped laundering is caught: {typed_recall:.0%}")
+
+# %% [markdown]
+# On days 1-10, 44% of the laundering is untyped, so if none of it is caught, a 50% target needs
+# 89% of the typed laundering. A higher target would require catching untyped laundering as well.
+#
+# Missing laundering costs far more than reviewing an alert, so the alert threshold should be as
+# low as the capacity allows, rather than where the model is most confident, e.g., at the best F1.
+# With the team's hours fixed, the recall target also sets the analyst time per laundering
+# transaction found, on a mean day of days 1-10:
+
+# %%
+found_per_day = RECALL_TARGET * daily["laundering"].mean()
+hours_per_found = ANALYSTS * HOURS_PER_ANALYST / found_per_day
+
+print(f"Laundering found per day: {found_per_day:.0f}")
+print(f"Analyst-hours per laundering transaction found: {hours_per_found:.2f}")
+
+# %% [markdown]
+# This is the recall target expressed as a cost. It adds no new requirement, but it lets results
+# be reported in analyst time, which falls as the recall rises.
+#
+# ### 7.3. Baselines
+#
+# ACH carries most of the laundering, but flagging all of it is far more than the analysts can
+# review:
+
+# %%
+ach_per_day = (days_1_10["payment_format"] == "ACH").sum() / len(daily)
+print(f"ACH transactions per day on days 1-10: {ach_per_day:,.0f}")
+
+# %% [markdown]
+# ACH alone means about 60,000 transactions a day, 60 times the capacity, so the models have to
+# combine signals. A random ranking is no baseline either: its PR-AUC equals the laundering rate
+# of the test period, which varies from day to day. The last day of days 1-10, the natural test
+# day, has an unusually high rate:
+
+# %%
+day_10_rate = by_day.loc[10, "rate"]
+days_1_10_rate = days_1_10["is_laundering"].mean()
+day_10_ratio = day_10_rate / days_1_10_rate
+
+print(f"Laundering rate on day 10: {day_10_rate:.3%}, on days 1-10: {days_1_10_rate:.3%}")
+print(f"Day 10's rate / the days 1-10 rate: {day_10_ratio:.1f}")
+
+# %% [markdown]
+# Day 10 has 2.4 times the laundering rate of days 1-10, which inflates precision and PR-AUC when
+# it's the test day. The baseline for PR-AUC is therefore a model of the same kind trained on the
+# raw attributes, i.e., the loaded columns without engineered features, on the same test days.
+#
+# ### 7.4. Criteria
+#
+# | Level    | Criterion                               | Target                                  |
+# | -------- | --------------------------------------- | --------------------------------------- |
+# | Business | Alerts per day at the alert threshold   | At most 1,000 on every test day         |
+# | Economic | Analyst-hours per laundering found      | At most 1.42                            |
+# | ML       | Recall at the alert threshold           | At least 50%                            |
+# | ML       | PR-AUC                                  | Above a model on the raw attributes     |
+# | ML       | Minority-class F1 on the 60/20/20 split | At least 50% (paper's best: 62.9-63.2%) |
+#
+# - **Business.** Transactions are alerted when their score passes a threshold fixed in advance,
+#   so busy days raise more alerts than quiet ones. The threshold has to keep every test day
+#   within the capacity.
+# - **Economic.** The analyst time per laundering transaction found, at the recall target.
+# - **Machine learning.** Accuracy is meaningless at this imbalance, so the ML criteria measure
+#   the ranking, with F1 on the paper's split for comparison only, since it includes the tail.
+#
+# All the criteria can be computed from what the modeling will produce: a score, timestamp, and
+# label for each test transaction, plus the alert threshold.
 
 # %% [markdown]
 # ## Conclusions
 #
-# Finally, we sum up what the dataset offers for the data product, where it falls short, what it
-# can be used for, and whether the project can go ahead.
+# The data can support a ranking, but no single signal is enough. ACH holds most of the
+# laundering, yet alone it's 60 times the analysts' daily capacity, so a model has to combine
+# signals:
 #
-# ### Value
-#
-# The dataset supports an alert triage product better than real data could in several ways:
-#
-# - **Complete labels.** The simulation labels every transaction, so no undetected laundering
-#   hides among the legitimate transactions. Real AML data only has labels for the cases that
-#   investigators found, so recall can't even be measured there.
-# - **Typologies.** The 370 attempts in eight typologies cover 62% of the laundering, which allows
-#   an error analysis by scheme: which typologies a model catches and which it misses.
-# - **Size variants.** The same generator produces Small, Medium, and Large datasets, up to about
-#   180 million transactions, each with a higher and a lower laundering rate. They allow testing
-#   whether the pipeline scales beyond memory and how a model copes with rarer laundering.
-# - **No personal data.** Real transactions are protected by banking secrecy and data protection
-#   law, e.g., the GDPR, so they can't be shared or published. Synthetic data can, which makes the
-#   whole analysis reproducible.
-#
-# ### Limitations
-#
-# - **Synthetic realism.** Several patterns found here are more likely properties of the
-#   generator than of real laundering: laundering never changes currency, attempts favor the Saudi
-#   Riyal, legitimate activity is flat across the hours apart from a midnight spike, and the first
-#   days look like a warm-up. A model will learn these artifacts too, so its scores don't carry
-#   over to real data.
-# - **A chosen laundering rate.** The rate is a setting of the generator: 1 in 981 for HI-Small
-#   and 1 in 1,942 for LI-Small, according to the paper. The real rate is unknown, so precision at
-#   a given alert budget is specific to the variant.
-# - **Partial typology coverage.** 38% of the laundering belongs to no attempt, and about a
-#   quarter of the attempts involve only two accounts, so they don't show their typology's shape.
-#   An error analysis by typology can only explain the typed part.
-# - **A short history.** Only days 1-10 hold normal activity. Restricting the models to them cuts
-#   109 of the 370 attempts short, limits account features to ten days of history, and leaves no
-#   drift to study. A test period of the last day or two holds only 442-956 laundering
-#   transactions, so test metrics will be noisy.
-# - **Mixed currencies.** Amounts span 15 currencies and can only be compared within one. The
-#   dataset has no exchange rates, but cross-currency transactions record both sides of an
-#   exchange, so rates could be derived from them.
-# - **A complete view of the network.** The data covers every bank in the simulated economy,
-#   while a real bank sees only the transactions of its own accounts, and 86% of the transactions
-#   here cross banks. Features that follow money over several hops, such as cycles, would be far
-#   harder to compute in practice.
-# - **Transactions only.** There are no customer attributes, such as the account holder's business
-#   or risk rating, and no record of past alerts or analyst decisions, so the capacity assumptions
-#   can't be checked against the data.
-#
-# ### Use cases
-#
-# - **Alert triage:** score each day's transactions and give analysts a ranked list of alerts
-#   within their capacity, so they review the riskiest first.
-# - **Capacity planning:** recall as a function of the alert budget shows how many analysts it
-#   takes to catch a given share of the laundering, or what a smaller team would miss.
-# - **Detection gap analysis:** recall per typology shows which schemes a model misses, and where
-#   new features would help most.
-#
-# ### Feasibility
-#
-# The data supports the objectives, so the project can go ahead:
-#
-# - **Enough labels.** Days 1-10 hold 4,522 laundering transactions, enough to train and validate
-#   a gradient-boosted model.
-# - **Real but weak signals.** Laundering differs from legitimate activity in payment format,
-#   amounts within a currency, incoming counterparties, self-transfers, and, for the attempts, the
-#   hour of day. Each signal is weak on its own, but the dataset's paper reaches a minority-class
-#   F1 of about 63% by combining graph features with gradient boosting. Untyped laundering and
-#   small attempts will limit the recall, which is why its target is 50% rather than higher.
-# - **Scale.** HI-Small takes 434 MB as a DataFrame, but HI-Large, about 35 times as large, won't
-#   fit in memory, so the pipeline has to process data out of core to scale.
+# - The files are clean once bank and account IDs are read as strings: no column has missing
+#   values, and the 9 exact duplicates are plausible repeated transfers.
+# - Laundering is 1 in 981 transactions over all 18 days (1 in 1,123 on days 1-10), so accuracy is
+#   useless.
+# - In every currency, the median laundering amount is 3 to 10 times the legitimate one. In US
+#   dollars, 80% of laundering falls between about 600 and 20,000 USD, but the classes still
+#   overlap heavily.
+# - ACH carries 87% of the laundering at about 7 times the overall rate, while reinvestment and
+#   wire transfers carry none.
+# - Self-transfers are almost never laundering, even within ACH, where they're laundering over 50
+#   times less often than other transactions.
+# - Accounts involved in laundering have more counterparties, partly because they're more active.
+#   Bank `070` stands out only through the volume of its 15 high-volume accounts.
+# - Per transaction, laundering goes far more often to receivers with no earlier incoming
+#   counterparty: 22% against 2% on days 9-10.
+# - Days 11-18 are a tail where laundering attempts end, 59% laundering, which would leak the
+#   label.
+# - The currency, cross-currency, and hour-of-day signals are likely generator artifacts.
+# - 38% of the laundering is untyped and looks much like ordinary activity.
+# - Only the hub typologies raise an account's counterparty counts, and 74 attempts are too small
+#   to show their typology's shape at all.
+# - A useful ranking keeps every test day within 1,000 alerts and finds at least 50% of the
+#   laundering there, at most 1.42 analyst-hours per laundering transaction found.
 #
 # For the modeling, this means:
 #
@@ -1531,7 +1721,8 @@ print(f"Analyst-hours per laundering transaction found: {hours_per_found:.1f}")
 # - Handle the imbalance in training, e.g., with class weights.
 # - Log-transform heavy-tailed features, such as amounts and counterparty counts, for models that
 #   are sensitive to scale.
-# - Compute account features, such as counterparty counts, from past transactions only.
+# - Compute account features, such as counterparty counts, from past transactions only, never from
+#   their labels or the patterns file, since real labels arrive only after an investigation.
 # - Treat features that rest on the generator's artifacts with caution: the cross-currency flag,
 #   the currency, and the hour of day.
 # - Report errors by typology, with untyped laundering as a separate group.
