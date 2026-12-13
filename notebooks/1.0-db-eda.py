@@ -88,6 +88,7 @@ CLASS_COLORS = {False: COLOR_LEGITIMATE, True: COLOR_LAUNDERING}
 # %%
 FIGURES_DIR = Path("../reports/figures")
 
+
 def save_figure(fig: plt.Figure, name: str) -> None:
     fig.savefig(FIGURES_DIR / f"{name}.pdf", bbox_inches="tight", metadata={"CreationDate": None})
 
@@ -113,6 +114,7 @@ KAGGLE_DATASET_CHECKSUMS = {
     "HI-Small_Trans.csv": "b19d39f515523373f991b689c07e11e7b0b95c17a2c27a87d91584ae16c5b040",
     "HI-Small_Patterns.txt": "2c546b5ce6009e73851f0139af053cf845f08bf92f3bc82fe1eb937dec2ef39b",
 }
+
 
 def download(name: str) -> Path:
     path = Path(kagglehub.dataset_download(KAGGLE_DATASET, path=name))
@@ -186,6 +188,7 @@ COLUMN_DTYPES = {
     "payment_format": "category",
     "is_laundering": bool,
 }
+
 
 def load_transactions(source: Path | io.StringIO, header: int | None = 0) -> pd.DataFrame:
     return pd.read_csv(
@@ -496,6 +499,9 @@ ax.legend(frameon=False)
 save_figure(fig, "p1-eda-amounts-usd")
 plt.show()
 
+# %% [markdown]
+# The 10th, 50th, and 90th percentiles of each class:
+
 # %%
 quantiles = usd.groupby("is_laundering")["amount_paid"].quantile([0.1, 0.5, 0.9])
 quantiles.unstack().rename(CLASS_NAMES).round(2)
@@ -801,10 +807,12 @@ laundering = transactions[transactions["is_laundering"]]
 involved = pd.concat([laundering["sender"], laundering["receiver"]])
 account_table["involved_in_laundering"] = account_table.index.isin(involved)
 
-# %%
 involved_count = account_table["involved_in_laundering"].sum()
 involved_share = account_table["involved_in_laundering"].mean()
 print(f"Accounts involved in laundering: {involved_count:,} ({involved_share:.1%})")
+
+# %% [markdown]
+# Their counterparties in each direction, against those of the rest:
 
 # %%
 involvement = {False: "Not involved", True: "Involved in laundering"}
@@ -1040,7 +1048,6 @@ plt.show()
 # %%
 transactions["period"] = pd.cut(transactions["day"], [0, 10, 18], labels=["days 1-10", "days 11-18"])
 
-# %%
 by_period = laundering_by(transactions, "period").sort_index()
 by_period["share_of_transactions"] = by_period["transactions"] / len(transactions)
 by_period["share_of_laundering"] = by_period["laundering"] / total_laundering
@@ -1058,7 +1065,6 @@ by_period.round(5)
 attempts["duration_days"] = (attempts["end"] - attempts["start"]) / pd.Timedelta(days=1)
 attempts["reaches_tail"] = attempts["end"].dt.day > 10
 
-# %%
 median_duration = attempts["duration_days"].median()
 longest_duration = attempts["duration_days"].max()
 reaching_tail = attempts["reaches_tail"].sum()
@@ -1068,6 +1074,9 @@ print(f"Median attempt duration: {median_duration:.1f} days")
 print(f"Longest attempt duration: {longest_duration:.1f} days")
 print(f"Attempts reaching the tail: {reaching_tail} of {len(attempts)}")
 print(f"Attempts starting in the tail: {starting_in_tail}")
+
+# %% [markdown]
+# The same by typology, longest first:
 
 # %%
 tail_by_typology = attempts.groupby("typology").agg(
@@ -1178,7 +1187,6 @@ hour_shares = days_1_10.groupby("is_laundering")["hour"].value_counts(normalize=
 by_hour = hour_shares.unstack("is_laundering").rename(columns=CLASS_NAMES)
 by_hour["Tail"] = tail["hour"].value_counts(normalize=True)
 
-# %%
 fig, ax = plt.subplots(figsize=(8, 3.5), layout="constrained")
 ax.plot(by_hour["Legitimate"], color=COLOR_LEGITIMATE, label="Legitimate, days 1–10")
 ax.plot(by_hour["Laundering"], color=COLOR_LAUNDERING, label="Laundering, days 1–10")
