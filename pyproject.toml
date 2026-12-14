@@ -7,7 +7,7 @@ name = "aml"
 version = "0.0.1"
 description = "Notebooks, experiments, and model training for AML transaction monitoring on IBM's synthetic AMLworld dataset."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = [
     "loguru==0.7.3",
     "numpy==2.5.4",
@@ -18,7 +18,7 @@ dependencies = [
     "typer==0.27.3",
 ]
 
-[project.optional-dependencies]
+[dependency-groups]
 data = [
     "kagglehub==1.0.2",
 ]
@@ -34,7 +34,9 @@ check = [
     "ruff==0.17.3",
 ]
 dev = [
-    "aml[data,notebooks,check]",
+    { include-group = "data" },
+    { include-group = "notebooks" },
+    { include-group = "check" },
 ]
 
 [tool.setuptools.packages.find]

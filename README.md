@@ -6,14 +6,14 @@ Notebooks, experiments, and model training for AML transaction monitoring on IBM
 
 You need the following installed on your system:
 
-- Python 3.11+
+- uv (Python 3.12+)
 - GNU Make
 - Git
 
 ## Getting Started
 
 ```sh
-make requirements   # creates .venv and installs all dependencies
+make requirements   # creates .venv and installs the locked dependencies
 make data           # downloads the public HI-Small dataset into data/raw
 ```
 
@@ -24,7 +24,7 @@ Run `make` with no arguments to list all available commands.
 | Command                   | Description                                                 |
 | ------------------------- | ----------------------------------------------------------- |
 | `make requirements`       | Create `.venv` (if missing) and install dependencies        |
-| `make create_environment` | Only create .venv                                           |
+| `make lock`               | Update `uv.lock` after editing `pyproject.toml`             |
 | `make lint`               | Check formatting and lint errors with ruff                  |
 | `make format`             | Auto-fix lint errors and format code with ruff              |
 | `make test`               | Run tests with pytest                                       |
@@ -42,8 +42,8 @@ Run `make` with no arguments to list all available commands.
 The scripts in `aml/` are small CLIs built with [Typer](https://typer.tiangolo.com/). Input and output paths have defaults but can be overridden:
 
 ```sh
-python -m aml.modeling.train --help
-python -m aml.modeling.train --model-path models/experiment-1.pkl
+uv run python -m aml.modeling.train --help
+uv run python -m aml.modeling.train --model-path models/experiment-1.pkl
 ```
 
 Use `loguru.logger` for logging and `tqdm` for progress bars. `aml/config.py` sets them up to work together.
@@ -56,7 +56,7 @@ Use `loguru.logger` for logging and `tqdm` for progress bars. `aml/config.py` se
 - Check results with `assert` cells, e.g., expected row counts after loading.
 - Notebooks run with `notebooks/` as the working directory, so they reach project folders through relative paths such as `../data/raw`.
 
-Start Jupyter with `jupyter lab` from the activated venv, or select `.venv` as the kernel in your editor.
+Start Jupyter with `uv run jupyter lab` (or `jupyter lab` from the activated venv), or select `.venv` as the kernel in your editor.
 
 Each notebook is a pair kept in sync by [Jupytext](https://jupytext.readthedocs.io/): a `.py` script in the `py:percent` format (cells start with `# %%`) and an `.ipynb` file with outputs. To work on a notebook:
 
@@ -79,14 +79,14 @@ To start a new notebook, create the `.py` file and run `make notebook` on it to 
 
 ### Dependencies
 
-Add packages to `pyproject.toml`, then run `make requirements`:
+Add packages with uv, which updates `pyproject.toml` and `uv.lock` and installs them into `.venv`:
 
-- `dependencies` for anything the `aml` package itself needs at runtime.
-- `[project.optional-dependencies]` for everything else, grouped by use:
+- `dependencies` for anything the `aml` package itself needs at runtime (`uv add`).
+- `[dependency-groups]` for development only (`uv add --group <name>`):
   - `data` for downloading the raw dataset.
   - `notebooks` for Jupyter and notebook-only libraries.
   - `check` for linting and testing.
-  - `dev` for everything above plus other development extras.
+  - `dev` for every group above. uv installs it by default.
 
 ### Before committing
 

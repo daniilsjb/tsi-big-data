@@ -3,61 +3,48 @@
 #################################################################################
 
 MODULE_NAME = aml
-VENV_DIR = .venv
-
-# Interpreter used only to create the virtual environment. Override if needed,
-# e.g. `make create_environment SYSTEM_PYTHON=python3.12`.
-SYSTEM_PYTHON ?= python3
-
-PYTHON = $(VENV_DIR)/bin/python
-
-# Optional dependency groups to install.
-EXTRAS ?= dev
 
 #################################################################################
 # COMMANDS                                                                      #
 #################################################################################
 
-## Create the virtual environment
-.PHONY: create_environment
-create_environment: $(PYTHON)
-
-$(PYTHON):
-	$(SYSTEM_PYTHON) -m venv $(VENV_DIR)
-
-## Install Python dependencies into the virtual environment
+## Create .venv (if missing) and install the locked dependencies
 .PHONY: requirements
-requirements: $(PYTHON)
-	$(PYTHON) -m pip install -U pip
-	$(PYTHON) -m pip install -e ".[$(EXTRAS)]"
+requirements:
+	uv sync --locked
+
+## Re-lock dependencies after editing pyproject.toml by hand
+.PHONY: lock
+lock:
+	uv lock
 
 ## Delete all __pycache__ directories
 .PHONY: clean
 clean:
-	find . -path ./$(VENV_DIR) -prune -o -type d -name __pycache__ -exec rm -rf {} +
+	uv run --no-project python -c "import pathlib, shutil; [shutil.rmtree(p) for p in list(pathlib.Path().rglob('__pycache__')) if '.venv' not in p.parts]"
 
 ## Lint using ruff
 .PHONY: lint
 lint:
-	$(PYTHON) -m ruff format --check $(MODULE_NAME) tests notebooks
-	$(PYTHON) -m ruff check $(MODULE_NAME) tests notebooks
+	uv run ruff format --check $(MODULE_NAME) tests notebooks
+	uv run ruff check $(MODULE_NAME) tests notebooks
 
 ## Format source code with ruff
 .PHONY: format
 format:
-	$(PYTHON) -m ruff check --fix $(MODULE_NAME) tests notebooks
-	$(PYTHON) -m ruff format $(MODULE_NAME) tests notebooks
+	uv run ruff check --fix $(MODULE_NAME) tests notebooks
+	uv run ruff format $(MODULE_NAME) tests notebooks
 
 ## Run tests
 .PHONY: test
 test:
-	$(PYTHON) -m pytest tests
+	uv run python -m pytest tests
 
 ## Sync and execute a paired notebook (NB=notebooks/<name>.py)
 .PHONY: notebook
 notebook:
 	$(if $(NB),,$(error Set NB to a notebook or its paired script))
-	$(PYTHON) -m jupytext --set-kernel python3 --sync --execute $(NB)
+	uv run jupytext --set-kernel python3 --sync --execute $(NB)
 
 #################################################################################
 # PROJECT RULES                                                                 #
@@ -66,22 +53,22 @@ notebook:
 ## Download the raw dataset into data/raw
 .PHONY: data
 data:
-	$(PYTHON) -m $(MODULE_NAME).dataset
+	uv run python -m $(MODULE_NAME).dataset
 
 ## Generate features
 .PHONY: features
 features:
-	$(PYTHON) -m $(MODULE_NAME).features
+	uv run python -m $(MODULE_NAME).features
 
 ## Train models
 .PHONY: train
 train:
-	$(PYTHON) -m $(MODULE_NAME).modeling.train
+	uv run python -m $(MODULE_NAME).modeling.train
 
 ## Run model inference
 .PHONY: predict
 predict:
-	$(PYTHON) -m $(MODULE_NAME).modeling.predict
+	uv run python -m $(MODULE_NAME).modeling.predict
 
 #################################################################################
 # Self Documenting Commands                                                     #
@@ -92,4 +79,4 @@ predict:
 ## Show available commands
 .PHONY: help
 help:
-	@$(SYSTEM_PYTHON) -c "import re; [print(f'{t:<20}{d}') for d, t in re.findall(r'^## (.*)\n(?:\.PHONY: .*\n)?([\w-]+):', open('$(firstword $(MAKEFILE_LIST))').read(), re.M)]"
+	@uv run --no-project python -c "import re; [print(f'{t:<20}{d}') for d, t in re.findall(r'^## (.*)\n(?:\.PHONY: .*\n)?([\w-]+):', open('$(firstword $(MAKEFILE_LIST))').read(), re.M)]"
