@@ -1825,7 +1825,7 @@ pd.DataFrame(approaches).reindex(variants).round(2)
 
 # %% [markdown]
 # pandas is faster on the variants that fit, because it neither validates nor writes. However, its
-# DataFrame grows with the file and would exceed the machine's memory on HI-Large, while the
+# DataFrame grows with the file and would exceed the allocated memory on HI-Large, while the
 # pipeline's peak stays below 3 GB. The plot leaves room for its legend above the data:
 
 # %%
@@ -1925,6 +1925,6 @@ pd.DataFrame(storage).T.round(2)
 # 2. **Robustness.** Every injected fault ends as expected, and every failed run leaves the
 #    published version in place, with bad rows quarantined together with their reasons.
 # 3. **Scale.** The same code processes HI-Large within a fixed memory limit, with a peak below
-#    3 GB, where pandas would exceed the machine's memory.
+#    3 GB, where pandas would exceed the allocated memory.
 # 4. **Storage.** The tables take under a third of the CSV's space, and a query of one day reads
 #    only its folder, so it takes a fraction of a second.
