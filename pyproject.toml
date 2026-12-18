@@ -9,6 +9,7 @@ description = "Notebooks, experiments, and model training for AML transaction mo
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "duckdb==2.0.0",
     "joblib==1.6.0",
     "lightgbm==4.7.0",
     "loguru==0.7.3",
@@ -32,6 +33,7 @@ notebooks = [
     "matplotlib==3.11.2",
     "networkx==3.7",
     "optuna==5.0.0",
+    "psutil==7.2.2",
 ]
 check = [
     "pytest==9.1.1",
@@ -79,11 +81,11 @@ section-order = [
 ]
 
 [tool.ruff.lint.isort.sections]
-data = ["numpy", "pandas", "pyarrow", "networkx"]
+data = ["numpy", "pandas", "pyarrow", "duckdb", "networkx"]
 ml = ["sklearn", "lightgbm", "optuna", "joblib"]
-viz = ["matplotlib"]
+viz = ["matplotlib", "IPython"]
 app = ["typer"]
-utils = ["loguru", "dotenv", "tqdm", "kagglehub", "pytest"]
+utils = ["loguru", "dotenv", "tqdm", "psutil", "kagglehub", "pytest"]
 
 [tool.jupytext]
 formats = "ipynb,py:percent"

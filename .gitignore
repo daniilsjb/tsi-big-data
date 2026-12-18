@@ -29,3 +29,6 @@ models/**
 
 # macOS
 .DS_Store
+
+# DuckDB
+.tmp/
