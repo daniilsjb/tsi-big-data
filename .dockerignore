@@ -1,0 +1,25 @@
+# General
+.git/
+.github/
+.venv/
+**/__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+.env
+docs/
+notebooks/
+references/
+reports/
+tests/
+
+# Datasets
+data/**
+!data/processed/hi-small/usd_rates.parquet
+!data/processed/hi-small/accounts.parquet
+
+# Models
+models/**
+!models/model.joblib
+!models/model.json
+!models/account_state.pkl

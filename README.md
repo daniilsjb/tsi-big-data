@@ -8,6 +8,7 @@ You need the following installed on your system:
 
 - uv (Python 3.12+)
 - GNU Make
+- Docker
 - Git
 
 ## Getting Started
@@ -21,19 +22,19 @@ Run `make` with no arguments to list all available commands.
 
 ## Common Commands
 
-| Command                   | Description                                                 |
-| ------------------------- | ----------------------------------------------------------- |
-| `make requirements`       | Create `.venv` (if missing) and install dependencies        |
-| `make lock`               | Update `uv.lock` after editing `pyproject.toml`             |
-| `make lint`               | Check formatting and lint errors with ruff                  |
-| `make format`             | Auto-fix lint errors and format code with ruff              |
-| `make test`               | Run tests with pytest                                       |
-| `make notebook NB=...`    | Sync a paired notebook and execute it to refresh outputs    |
-| `make clean`              | Delete `__pycache__` directories                            |
-| `make data`               | Download the raw dataset (`aml/dataset.py`)                 |
-| `make features`           | Run `aml/features.py`                                       |
-| `make train`              | Run `aml/modeling/train.py`                                 |
-| `make predict`            | Run `aml/modeling/predict.py`                               |
+| Command                   | Description                                                       |
+| ------------------------- | ----------------------------------------------------------------- |
+| `make requirements`       | Create `.venv` (if missing) and install dependencies              |
+| `make lock`               | Update `uv.lock` after editing `pyproject.toml`                   |
+| `make lint`               | Check formatting and lint errors with ruff                        |
+| `make format`             | Auto-fix lint errors and format code with ruff                    |
+| `make test`               | Run tests with pytest                                             |
+| `make notebook NB=...`    | Sync a paired notebook and execute it to refresh outputs          |
+| `make clean`              | Delete `__pycache__` directories                                  |
+| `make data`               | Download the raw dataset (`aml/dataset.py`)                       |
+| `make state`              | Save the account state for online scoring (`aml/state.py`)        |
+| `make train`              | Train the model with the tuned settings (`aml/modeling/train.py`) |
+| `make api`                | Serve the scoring API with auto-reload (`aml/api/main.py`)        |
 
 ## Working on the Project
 
@@ -47,6 +48,21 @@ uv run python -m aml.modeling.train --model-path models/experiment-1.pkl
 ```
 
 Use `loguru.logger` for logging and `tqdm` for progress bars. `aml/config.py` sets them up to work together.
+
+### Scoring API
+
+`make api` serves the scoring API on <http://127.0.0.1:8000>, with interactive documentation at <http://127.0.0.1:8000/docs>. It depends on the model written by `notebooks/5.0-db-ml-pipeline` and the account state saved by `make state`, so run both first.
+
+`Dockerfile.api` packages the API with the files it reads:
+
+```sh
+docker build -f Dockerfile.api -t aml-api .
+docker run --rm -p 8000:8000 aml-api
+```
+
+You may configure it using variables in `.env` (see `.env.example`):
+
+- `AML_FAST_SCORING`: `1` scores with the LightGBM booster on NumPy, `0` with the full scikit-learn pipeline.
 
 ### Notebooks
 
@@ -82,11 +98,13 @@ To start a new notebook, create the `.py` file and run `make notebook` on it to 
 Add packages with uv, which updates `pyproject.toml` and `uv.lock` and installs them into `.venv`:
 
 - `dependencies` for anything the `aml` package itself needs at runtime (`uv add`).
+- `[project.optional-dependencies]` for the parts of the `aml` package that a Docker image installs (`uv add --optional <name>`):
+  - `api` for the scoring API.
 - `[dependency-groups]` for development only (`uv add --group <name>`):
   - `data` for downloading the raw dataset.
   - `notebooks` for Jupyter and notebook-only libraries.
   - `check` for linting and testing.
-  - `dev` for every group above. uv installs it by default.
+  - `dev` for the `api` extra and every group above. uv installs it by default.
 
 ### Before committing
 
@@ -112,7 +130,8 @@ The layout follows [Cookiecutter Data Science](https://cookiecutter-data-science
 │   ├── config.py      <- Store useful variables and configuration.
 │   ├── dataset.py     <- Scripts to download or generate data.
 │   ├── features.py    <- Code to create features for modeling.
-│   └── plots.py       <- Code to create visualizations.
+│   ├── plots.py       <- Code to create visualizations.
+│   └── state.py       <- Code to save the account state for online scoring.
 ├── data
 │   ├── external       <- Data from third party sources.
 │   ├── interim        <- Intermediate data that has been transformed.

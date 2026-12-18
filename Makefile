@@ -55,20 +55,20 @@ notebook:
 data:
 	uv run python -m $(MODULE_NAME).dataset
 
-## Generate features
-.PHONY: features
-features:
-	uv run python -m $(MODULE_NAME).features
+## Save the account state for online scoring
+.PHONY: state
+state:
+	uv run python -m $(MODULE_NAME).state
 
-## Train models
+## Train the model with the tuned settings
 .PHONY: train
 train:
 	uv run python -m $(MODULE_NAME).modeling.train
 
-## Run model inference
-.PHONY: predict
-predict:
-	uv run python -m $(MODULE_NAME).modeling.predict
+## Serve the scoring API with auto-reload
+.PHONY: api
+api:
+	uv run uvicorn $(MODULE_NAME).api.main:app --reload --reload-dir $(MODULE_NAME)
 
 #################################################################################
 # Self Documenting Commands                                                     #
