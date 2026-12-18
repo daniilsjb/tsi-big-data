@@ -154,6 +154,7 @@ def evaluate(model, inputs: pd.DataFrame) -> dict:
     scores = model.predict_proba(inputs[validation])[:, 1]
     tie = np.random.default_rng(SEED).random(len(scores))
     top = np.lexsort((tie, -scores))[:CAPACITY]
+
     recall = y_validation.iloc[top].sum() / y_validation.sum()
     pr_auc = average_precision_score(y_validation, scores)
     return {"pr_auc": pr_auc, "recall_at_capacity": float(recall)}
@@ -313,13 +314,16 @@ def build_history(source: str) -> pd.DataFrame:
     """Compute the history features of the given transactions, indexed by transaction ID."""
     for query in [ACTIVITY, TOTALS, FEATURES]:
         con.execute(query.format(source=source))
+
     history = con.execute("FROM features").df().set_index("transaction_id")
+
     con.execute("""
         DROP TABLE activity;
         DROP TABLE totals;
         DROP TABLE pair_totals;
         DROP TABLE features
     """)
+
     return history
 
 
@@ -538,6 +542,7 @@ groups = {"categories": [], "counts": [], "numbers": [], "flags": []}
 for step, added in STEPS.items():
     for kind, columns in added.items():
         groups[kind] = groups[kind] + columns
+
     model = logistic_regression(preprocessing(groups)).fit(features[train], y_train)
     results[step] = evaluate(model, features)
     print(f"{step}: {results[step]['recall_at_capacity']:.1%} recall at capacity")

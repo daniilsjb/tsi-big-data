@@ -418,6 +418,7 @@ def fetch_with_retries(fetch: Callable[[str], Path], name: str) -> Path:
         except OSError as error:
             if attempt == 3:
                 raise
+
             logger.warning(f"Download attempt {attempt} of 3 failed: {error}")
             time.sleep(2**attempt)
 
@@ -475,6 +476,7 @@ def inspect_file(path: Path) -> dict:
 def acquire(run: Run) -> dict:
     inputs = {}
     names = {"transactions": f"{run.variant}_Trans.csv", "patterns": f"{run.variant}_Patterns.txt"}
+
     for kind, name in names.items():
         inputs[kind] = inspect_file(fetch_with_retries(run.source.fetch, name))
         if inputs[kind]["sha256"] != run.source.checksums[name]:
@@ -482,6 +484,7 @@ def acquire(run: Run) -> dict:
 
         megabytes = inputs[kind]["bytes"] / 1e6
         logger.info(f"{name}: {megabytes:,.1f} MB, checksum verified")
+
     return {"inputs": inputs}
 
 
@@ -662,8 +665,10 @@ def count_bad_rows(con: duckdb.DuckDBPyConnection) -> int:
         SELECT reason, count(*) AS n_rows FROM interim.bad_rows
         GROUP BY reason ORDER BY n_rows DESC
     """).fetchall()
+
     for reason, n_rows in reasons:
         logger.warning(f"Quarantined rows ({reason}): {n_rows:,}")
+
     return sum(n_rows for _, n_rows in reasons)
 
 
@@ -685,6 +690,7 @@ def count_duplicates(con: duckdb.DuckDBPyConnection) -> int:
         """
         (extra,) = first_row(con, f"SELECT coalesce(sum(copies - 1), 0) FROM ({copies})")
         duplicates += extra
+
     return duplicates
 
 
@@ -860,6 +866,7 @@ def link_patterns(run: Run) -> dict:
     unmatched = total - linked
     if unmatched > 0:
         logger.warning(f"Quarantined {unmatched:,} pattern rows without a transaction")
+
     check_tolerance(unmatched, total, MAX_BAD_PATTERNS, "pattern rows have no transaction")
     return {"attempts": len(attempts), "bad_patterns": len(malformed) + unmatched}
 
@@ -1002,6 +1009,7 @@ def transform(run: Run) -> dict:
 
     for table in ["transactions", "tail"]:
         open_table(run.con, f"processed.{table}", run.folder / "processed" / table)
+
     return {"last_normal_day": str(last_normal_day), "first_test_day": str(first_test_day)}
 
 
@@ -1074,6 +1082,7 @@ def reconcile(run: Run) -> dict:
         "every pattern link reaches a row": (rows["typed"], rows["linked"]),
         "every amount has a USD value": (rows["missing_usd"], 0),
     }
+
     failed = {name: pair for name, pair in checks.items() if pair[0] != pair[1]}
     if failed:
         raise ReconciliationError(f"Seen and expected values differ: {failed}")
@@ -1092,9 +1101,11 @@ def reconcile(run: Run) -> dict:
 def publish(manifest: dict, staging: Path, interim: Path, processed: Path) -> None:
     (staging / "processed/manifest.json").write_text(json.dumps(manifest, indent=2))
     (processed / "manifest.json").unlink(missing_ok=True)
+
     for built, target in [(staging / "interim", interim), (staging / "processed", processed)]:
         remove(target)
         built.rename(target)
+
     remove(staging)
 
 
@@ -1130,6 +1141,7 @@ def run_pipeline(variant: str, source: Source = kaggle, data_dir: Path = DATA_DI
 
     manifest = {"variant": variant, "memory_limit": MEMORY_LIMIT, "threads": THREADS}
     stats: dict[str, dict] = {}
+
     with log_to(data_dir / "processed" / f"{slug}.log"):
         with connect(temp_directory=str(staging / "spill")) as con:
             run = Run(variant, source, staging, con, manifest)
@@ -1143,6 +1155,7 @@ def run_pipeline(variant: str, source: Source = kaggle, data_dir: Path = DATA_DI
 
         published, tail = manifest["rows"]["published"], manifest["rows"]["tail"]
         logger.success(f"{variant} published: {published:,} rows, {tail:,} of them in the tail")
+
     return manifest
 
 
@@ -1186,6 +1199,7 @@ def open_dataset(con: duckdb.DuckDBPyConnection, variant: str) -> dict[str, Path
                 table = f"{layer}.{path.stem}"
                 open_table(con, table, path)
                 tables[table] = path
+
     return tables
 
 
@@ -1640,6 +1654,7 @@ for name, (fault, expected) in faults.items():
     with sandbox(sample_dir) as folder:
         outcome = try_run(folder, fault(folder / "raw"))
         kept = published_manifest(folder) == sample_manifest
+
     results[name] = {"expected": expected, **outcome, "old_version_kept": kept}
 
 # %%
@@ -1763,6 +1778,7 @@ def spot_check(manifest: dict) -> int:
             )
             FROM interim.transactions WHERE transaction_id IN {tuple(lines)}
         """).fetchall()
+
     assert len(typed) == len(lines)
 
     for number, *values in typed:
@@ -1770,6 +1786,7 @@ def spot_check(manifest: dict) -> int:
         fields[5], fields[7] = float(fields[5]), float(fields[7])
         fields[10] = fields[10] == "1"
         assert values == fields, number
+
     return len(typed)
 
 

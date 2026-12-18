@@ -248,14 +248,17 @@ def start_service(fast: bool = True) -> tuple[subprocess.Popen, float]:
     environment = {**os.environ, "AML_FAST_SCORING": "1" if fast else "0"}
     command = [sys.executable, "-m", "uvicorn", "aml.api.main:app", "--port", str(PORT)]
     command += ["--log-level", "warning"]
+
     start = time.perf_counter()
     process = subprocess.Popen(command, cwd="..", env=environment)
+
     while process.poll() is None:
         try:
             httpx2.get(f"{API_URL}/health")
             return process, time.perf_counter() - start
         except (httpx2.ConnectError, httpx2.ConnectTimeout):  # Still loading, so not listening yet
             time.sleep(0.2)
+
     raise RuntimeError(f"The service stopped with exit code {process.returncode}")
 
 
@@ -340,6 +343,7 @@ def stream(client: httpx2.Client, bodies: list[dict]) -> tuple[list[dict], list[
         response = client.post("/score", json=body)
         latencies.append(time.perf_counter() - start)
         results.append(response.json())
+
     return results, latencies
 
 
@@ -539,8 +543,10 @@ batch_ms.round(1)
 
 # %%
 baseline_service, _ = start_service(fast=False)
+
 with httpx2.Client(base_url=API_URL) as baseline_client:
     baseline_results, baseline_latencies = stream(baseline_client, payloads[:SINGLE])
+
 baseline_service.terminate()
 baseline_service.wait()
 
