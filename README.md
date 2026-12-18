@@ -130,7 +130,6 @@ The layout follows [Cookiecutter Data Science](https://cookiecutter-data-science
 │   ├── config.py      <- Store useful variables and configuration.
 │   ├── dataset.py     <- Scripts to download or generate data.
 │   ├── features.py    <- Code to create features for modeling.
-│   ├── plots.py       <- Code to create visualizations.
 │   └── state.py       <- Code to save the account state for online scoring.
 ├── data
 │   ├── external       <- Data from third party sources.
