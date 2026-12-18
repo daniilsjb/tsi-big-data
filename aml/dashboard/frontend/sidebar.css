@@ -1,0 +1,275 @@
+/* The sidebar, which narrow windows shrink to a rail of icons, with the choice of the theme at its foot. */
+
+/* Theme */
+
+/* Streamlit's menu holds the choice of the theme. Here it is only that, as the last row of the sidebar */
+[data-testid="stMainMenu"] {
+  position: fixed;
+  left: 1.375rem;
+  bottom: 0.75rem;
+  width: 11.75rem;
+  padding: 0;
+  background: var(--side);
+}
+[data-testid="stMainMenu"] button {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 0.5rem;
+  width: 100%;
+  height: 2.25rem;
+  margin: 0;
+  padding: 0 0.625rem;
+  color: var(--side-quiet) !important;
+}
+[data-testid="stMainMenu"] button:is(:hover, :focus, [aria-expanded="true"]) {
+  color: #fff !important;
+  background: var(--side2);
+}
+[data-testid="stMainMenu"] button svg {
+  display: none;
+}
+[data-testid="stMainMenu"] button::before {
+  content: "contrast";
+  font: 400 1rem/1 "Material Symbols Rounded";
+  font-feature-settings: "liga";
+}
+[data-testid="stMainMenu"] button::after {
+  content: "Theme";
+  font:
+    400 0.875rem/1.2 "Atkinson Next",
+    sans-serif;
+}
+:is(
+  [data-testid="stMainMenuDivider"],
+  [data-testid="stMainMenuItem-print"],
+  [data-testid="stMainMenuItem-recordScreencast"]
+),
+[data-testid="stMainMenuPopover"] > div > :not([data-testid="stMainMenuList"]) {
+  display: none !important;
+}
+
+/* Sidebar */
+
+[data-testid="stSidebar"] {
+  width: 14.5rem !important;
+  min-width: 14.5rem !important;
+  max-width: 14.5rem !important;
+  background: var(--side);
+  border: 0;
+  transition: none !important;
+}
+[data-testid="stSidebarHeader"],
+[data-testid="stSidebarResizeHandle"] {
+  display: none;
+}
+[data-testid="stSidebarContent"] {
+  background: var(--side);
+  overflow: hidden auto;
+  padding: 0;
+  scrollbar-gutter: auto;
+}
+/* Browsers disagree on the gutter */
+[data-testid="stSidebarUserContent"] {
+  padding: 1.25rem 1.375rem 0.75rem;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+[data-testid="stSidebarUserContent"] > div,
+[data-testid="stSidebarUserContent"] > div > [data-testid="stVerticalBlock"] {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  padding: 0 0.625rem;
+  color: #fff;
+}
+/* Three streams that meet in one */
+.brand::before {
+  content: "";
+  width: 1.625rem;
+  height: 1.625rem;
+  flex: none;
+  background: #fff;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='M3 4.5C9 4.5 9 12 15 12M3 12h18M3 19.5C9 19.5 9 12 15 12'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+}
+.brand b {
+  font-size: 1.1875rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+[data-testid="stHtml"] .section {
+  color: var(--side-quiet);
+  font-size: var(--type-note);
+  padding: 0.25rem 0.625rem 0.375rem;
+}
+[data-testid="stSidebar"] [data-testid="stPageLink"] a {
+  padding: 0 0.625rem;
+  margin: 0;
+  gap: 0.625rem;
+  background: transparent;
+  width: 100%;
+  height: 2.25rem;
+}
+[class*="st-key-section-"] {
+  gap: 2px;
+}
+[class*="st-key-menu-"] [data-testid="stElementContainer"]:has(> [data-testid="stPageLink"]) {
+  margin: 0;
+}
+[class*="st-key-section-"] :is([data-testid="stPageLink"], [data-testid="stPageLink"] > div) {
+  height: 2.25rem;
+}
+[data-testid="stSidebar"] [data-testid="stPageLink"] a :is(p, span) {
+  color: var(--side-ink);
+  font-weight: 450;
+}
+[data-testid="stSidebar"] [data-testid="stPageLink"] a:hover {
+  background: var(--side2);
+}
+[data-testid="stSidebar"] [data-testid="stPageLink"] a[aria-current="page"],
+[data-testid="stSidebar"] [class*="-here"] a {
+  background: var(--side2);
+}
+[data-testid="stSidebar"] [data-testid="stPageLink"] a[aria-current="page"] :is(p, span),
+[data-testid="stSidebar"] [class*="-here"] a :is(p, span) {
+  color: #fff;
+  font-weight: 600;
+}
+[class*="st-key-menu-queue"] a::after {
+  content: var(--waiting);
+  margin-left: auto;
+  font-size: var(--type-note);
+  color: var(--side-ink);
+  background: var(--side2);
+  border-radius: 1rem;
+  padding: 0 0.5rem;
+  line-height: 1.6;
+}
+[class*="st-key-menu-queue-here"] a::after {
+  background: rgb(255 255 255 / 0.14);
+}
+.stApp :is([data-testid="stSidebar"], [data-testid="stMainMenu"]) :is(a, button):focus-visible {
+  outline-color: #fff;
+}
+[data-testid="stLayoutWrapper"]:has(> .st-key-menu-foot) {
+  margin-top: auto;
+}
+.st-key-menu-foot {
+  padding-bottom: 2.375rem;
+}
+.st-key-menu-foot button {
+  width: 100%;
+  height: 2.25rem;
+  margin: 0;
+  padding: 0 0.625rem;
+  color: var(--side-quiet);
+}
+.st-key-menu-foot button > div {
+  justify-content: flex-start;
+  padding: 0;
+}
+.st-key-menu-foot button:is(:hover, :focus, :active) {
+  color: #fff;
+  background: var(--side2);
+}
+[data-testid="stHtml"] .outcomes-on {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  color: #f7b596;
+  font-size: var(--type-small);
+  padding: 0.375rem 0.625rem;
+}
+@media (max-width: 1199px) {
+  [data-testid="stSidebar"] {
+    width: 5.25rem !important;
+    min-width: 5.25rem !important;
+    max-width: 5.25rem !important;
+  }
+  [data-testid="stSidebarUserContent"] {
+    padding: 1rem 1rem 0.5rem;
+  }
+  .brand {
+    justify-content: center;
+    padding: 0;
+  }
+  .brand b,
+  [data-testid="stHtml"] .section,
+  .outcomes-on span:last-child {
+    display: none;
+  }
+  .st-key-section-oversight,
+  .st-key-section-systems {
+    border-top: 1px solid var(--side2);
+    padding-top: 0.75rem;
+  }
+  [data-testid="stSidebar"] [data-testid="stPageLink"] a,
+  .st-key-menu-foot button,
+  .st-key-menu-foot button span {
+    flex-direction: column;
+    gap: 0.125rem;
+    padding: 0;
+    justify-content: center;
+    align-items: center;
+    margin: 0;
+  }
+  [class*="st-key-section-"]
+    :is([data-testid="stPageLink"], [data-testid="stPageLink"] > div, [data-testid="stPageLink"] a) {
+    height: 3.25rem;
+  }
+  .st-key-menu-foot {
+    padding-bottom: 3.25rem;
+  }
+  .st-key-menu-foot button {
+    height: 3.25rem;
+  }
+  .st-key-menu-foot button > div {
+    justify-content: center;
+  }
+  [data-testid="stMainMenu"] {
+    left: 1rem;
+    bottom: 0.5rem;
+    width: 3.25rem;
+  }
+  [data-testid="stMainMenu"] button {
+    flex-direction: column;
+    justify-content: center;
+    gap: 0.125rem;
+    height: 3.25rem;
+    padding: 0;
+  }
+  [data-testid="stMainMenu"] button::after {
+    font-size: var(--type-mini);
+  }
+  [data-testid="stSidebar"] [data-testid="stPageLink"] a p,
+  .st-key-menu-foot button p {
+    font-size: var(--type-mini);
+    text-align: center;
+    white-space: normal;
+    line-height: 1.2;
+  }
+  [data-testid="stSidebar"] [data-testid="stPageLink"] a > * {
+    margin: 0;
+    max-width: 100%;
+  }
+  [data-testid="stSidebar"] [class*="st-key-menu-queue"] a::after {
+    display: none;
+  }
+  [data-testid="stMainBlockContainer"] {
+    padding: 1.25rem 1.25rem 2rem;
+  }
+}
+/* Zoomed in this far, the sidebar is gone, and the theme follows the system */
+@media (max-width: 767px) {
+  [data-testid="stMainMenu"] {
+    display: none;
+  }
+}

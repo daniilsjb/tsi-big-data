@@ -35,6 +35,7 @@ Run `make` with no arguments to list all available commands.
 | `make state`              | Save the account state for online scoring (`aml/state.py`)        |
 | `make train`              | Train the model with the tuned settings (`aml/modeling/train.py`) |
 | `make api`                | Serve the scoring API with auto-reload (`aml/api/main.py`)        |
+| `make dashboard`          | Serve the analyst dashboard (`aml/dashboard/app.py`)              |
 
 ## Working on the Project
 
@@ -63,6 +64,30 @@ docker run --rm -p 8000:8000 aml-api
 You may configure it using variables in `.env` (see `.env.example`):
 
 - `AML_FAST_SCORING`: `1` scores with the LightGBM booster on NumPy, `0` with the full scikit-learn pipeline.
+
+### Dashboard
+
+`make dashboard` serves the analyst dashboard, named Headwater, on <http://localhost:8501>. It reads the transactions, features, scores, and model card written by notebooks 3.0 to 5.0, so run those first. Its Payment check and Scoring API pages also need the API started by `make api`.
+
+Decisions on alerts are kept in memory and shared by everyone who has the app open, so a restart clears them. The Decisions page exports them as a CSV file.
+
+`Dockerfile.dashboard` packages the dashboard with the files it reads:
+
+```sh
+docker build -f Dockerfile.dashboard -t aml-dashboard .
+docker run --rm -p 8501:8501 aml-dashboard
+```
+
+`compose.yaml` runs the dashboard together with the API:
+
+```sh
+docker compose up --build
+```
+
+You may configure it using variables in `.env` (see `.env.example`):
+
+- `AML_API_URL`: the address of the scoring API that the dashboard calls.
+- `AML_API_PUBLIC_URL`: the address of the API as analysts' browsers see it. Defaults to `AML_API_URL`.
 
 ### Notebooks
 
@@ -98,13 +123,14 @@ To start a new notebook, create the `.py` file and run `make notebook` on it to 
 Add packages with uv, which updates `pyproject.toml` and `uv.lock` and installs them into `.venv`:
 
 - `dependencies` for anything the `aml` package itself needs at runtime (`uv add`).
-- `[project.optional-dependencies]` for the parts of the `aml` package that a Docker image installs (`uv add --optional <name>`):
+- `[project.optional-dependencies]` for the parts of the `aml` package that the Docker images install (`uv add --optional <name>`):
   - `api` for the scoring API.
+  - `dashboard` for the analyst dashboard.
 - `[dependency-groups]` for development only (`uv add --group <name>`):
   - `data` for downloading the raw dataset.
   - `notebooks` for Jupyter and notebook-only libraries.
   - `check` for linting and testing.
-  - `dev` for the `api` extra and every group above. uv installs it by default.
+  - `dev` for the `api` and `dashboard` extras and every group above. uv installs it by default.
 
 ### Before committing
 

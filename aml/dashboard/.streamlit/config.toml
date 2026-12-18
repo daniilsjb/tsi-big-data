@@ -1,0 +1,70 @@
+# Streamlit settings of the dashboard. Streamlit reads them because they sit next to app.py.
+
+[browser]
+gatherUsageStats = false  # Send nothing about the analysts' sessions to Streamlit
+
+[server]
+headless = true  # Print the address instead of opening a browser or asking for an email
+enableStaticServing = true  # Serve the fonts in static/, so that nothing comes from the internet
+
+[global]
+disableWidgetStateDuplicationWarning = true  # All alerts sets its page number itself when a filter changes
+
+[client]
+toolbarMode = "viewer"  # No "Deploy" button for analysts, but keep the choice of the theme
+
+# The main colors repeat the ones in ui.py, which describes their roles. The borders of the native
+# widgets are a little stronger than the lines between our own cards.
+[theme]
+font = "Atkinson Next, sans-serif"
+headingFont = "Atkinson Next, sans-serif"
+codeFont = "Atkinson Mono, monospace"
+baseFontSize = 16
+baseRadius = "8px"
+buttonRadius = "8px"
+showWidgetBorder = true
+headingFontWeights = 650
+
+[[theme.fontFaces]]
+family = "Atkinson Next"
+url = "app/static/atkinson-next.woff2"
+weight = "200 800"
+style = "normal"
+
+[[theme.fontFaces]]
+family = "Atkinson Mono"
+url = "app/static/atkinson-mono.woff2"
+weight = "200 800"
+style = "normal"
+
+[theme.light]
+primaryColor = "#0c5b62"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f7f8f8"
+textColor = "#12262b"
+borderColor = "#d8dcdd"
+orangeColor = "#eb6834"
+orangeTextColor = "#a33f12"
+orangeBackgroundColor = "#fdf0ea"
+
+[theme.light.sidebar]
+backgroundColor = "#0f2b31"
+secondaryBackgroundColor = "#1c3d44"
+textColor = "#c3d3d3"
+borderColor = "#1c3d44"
+
+[theme.dark]
+primaryColor = "#64c5c1"
+backgroundColor = "#132023"
+secondaryBackgroundColor = "#0b1416"
+textColor = "#e6eeed"
+borderColor = "#2b3e42"
+orangeColor = "#eb6834"
+orangeTextColor = "#f79a70"
+orangeBackgroundColor = "#38211a"
+
+[theme.dark.sidebar]
+backgroundColor = "#081012"
+secondaryBackgroundColor = "#16282c"
+textColor = "#b9c9c9"
+borderColor = "#1d2d31"

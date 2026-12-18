@@ -1,0 +1,108 @@
+/* Payment check and Scoring API. */
+
+/* Payment check and the API */
+
+.answer h2 .ms {
+  margin-right: 0.5rem;
+  color: var(--brand);
+}
+.answer.alerted {
+  background: var(--risk-wash);
+  border-color: var(--risk);
+}
+.answer.alerted h2 .ms {
+  color: var(--risk);
+}
+.answer p {
+  margin-top: 0.375rem;
+}
+.formats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.75rem !important;
+}
+.formats li {
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  padding: 0.375rem 0.75rem;
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+.formats li.alerted {
+  border-color: var(--risk);
+  background: var(--risk-wash);
+}
+.st-key-check-form {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  padding: 1.25rem;
+}
+.service {
+  display: flex;
+  justify-content: space-between;
+  gap: 2rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.service .live {
+  font-weight: 600;
+}
+.service .live .ms {
+  color: var(--brand);
+  margin-right: 0.375rem;
+}
+.service .address code {
+  font-size: 1.125rem;
+}
+.hw code {
+  font-family: "Atkinson Mono", monospace;
+  background: none;
+  color: var(--ink);
+  padding: 0;
+  font-size: var(--type-small);
+}
+.method {
+  font-family: "Atkinson Mono", monospace;
+  font-size: var(--type-note);
+  font-weight: 600;
+  color: var(--ink2);
+}
+.rules ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr));
+  gap: 1rem 1.5rem;
+  margin-top: 0.75rem;
+}
+.rules li {
+  display: flex;
+  gap: 0.625rem;
+}
+.rules li .ms {
+  color: var(--brand);
+  font-size: 1.125rem;
+}
+.st-key-api-try {
+  margin-top: 1rem;
+}
+
+/* Narrower windows */
+
+@media (max-width: 899px) {
+  .st-key-format-time [data-testid="stHorizontalBlock"] {
+    flex-direction: column;
+  }
+  .st-key-format-time [data-testid="stColumn"] {
+    width: 100%;
+    flex: none;
+  }
+  .st-key-api-try [data-testid="stHorizontalBlock"] {
+    flex-direction: column;
+  }
+  .st-key-api-try [data-testid="stColumn"] {
+    width: 100%;
+    flex: none;
+  }
+}

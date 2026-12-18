@@ -27,6 +27,10 @@ api = [
     "fastapi==0.162.7",
     "uvicorn==0.54.0",
 ]
+dashboard = [
+    "httpx2==2.16.0",
+    "streamlit==1.67.0",
+]
 
 [dependency-groups]
 data = [
@@ -47,7 +51,7 @@ check = [
     "ruff==0.17.3",
 ]
 dev = [
-    "aml[api]",
+    "aml[api,dashboard]",
     { include-group = "data" },
     { include-group = "notebooks" },
     { include-group = "check" },
@@ -92,7 +96,7 @@ section-order = [
 data = ["numpy", "pandas", "pyarrow", "duckdb", "networkx"]
 ml = ["sklearn", "lightgbm", "optuna", "joblib"]
 viz = ["matplotlib", "IPython"]
-app = ["fastapi", "pydantic", "uvicorn", "httpx2", "typer"]
+app = ["fastapi", "pydantic", "uvicorn", "streamlit", "httpx2", "typer"]
 utils = ["loguru", "dotenv", "tqdm", "psutil", "kagglehub", "pytest"]
 
 [tool.jupytext]

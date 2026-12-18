@@ -17,6 +17,9 @@ tests/
 data/**
 !data/processed/hi-small/usd_rates.parquet
 !data/processed/hi-small/accounts.parquet
+!data/processed/hi-small/transactions/**
+!data/processed/scores/hi-small/**
+!data/processed/features/hi-small/**
 
 # Models
 models/**

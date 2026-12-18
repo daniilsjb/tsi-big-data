@@ -1,0 +1,559 @@
+/* My queue: the list beside the alert, the decision bar with its toast, and the pickers of the day and the desk. */
+
+/* My queue */
+
+@media (min-width: 1200px) {
+  [data-testid="stMainBlockContainer"]:has(.st-key-queue) {
+    padding-top: 0;
+  }
+  [data-testid="stMainBlockContainer"]:has(.st-key-queue) [data-testid="stLayoutWrapper"]:has(> .st-key-page-header) {
+    position: sticky;
+    top: 0;
+    z-index: 6;
+    background: var(--canvas);
+    padding: 1.25rem 0 0.75rem;
+    margin-bottom: -0.5rem;
+  }
+}
+.st-key-queue [data-testid="stHorizontalBlock"]:has(.st-key-queue-list) {
+  align-items: flex-start;
+  flex-wrap: nowrap;
+  gap: 1.25rem;
+}
+[data-testid="stColumn"]:has(.st-key-queue-list) {
+  flex: 0 0 21rem;
+  width: 21rem;
+  min-width: 0;
+  position: sticky;
+  top: 6.125rem;
+}
+/* Just above its place, so that it starts level with the alert */
+[data-testid="stColumn"]:has(.st-key-queue-detail) {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+}
+.st-key-queue-list .hw {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - 7.125rem);
+}
+.shift {
+  padding: 0.875rem 1rem 0.75rem;
+  border-bottom: 1px solid var(--line);
+}
+.shift p {
+  color: var(--ink2);
+}
+.shift strong {
+  color: var(--ink);
+  font-size: 1.125rem;
+}
+.ticks {
+  display: flex;
+  gap: 2px;
+  margin-top: 0.5rem;
+}
+.hw .ticks button {
+  flex: 1;
+  height: 1rem;
+  border-radius: 2px;
+  background: var(--line);
+  box-shadow: inset 0 0 0 1px var(--line2);
+  position: relative;
+}
+.hw .ticks button:is(.escalated, .dismissed, .later) {
+  box-shadow: none;
+}
+.hw .ticks button.escalated {
+  background: var(--risk);
+}
+.hw .ticks button.dismissed {
+  background: var(--brand);
+}
+.hw .ticks button.later {
+  background: repeating-linear-gradient(135deg, var(--line2) 0 2px, var(--line) 2px 5px);
+}
+.hw .ticks button[aria-current="true"] {
+  box-shadow:
+    0 0 0 2px var(--surface),
+    0 0 0 4px var(--ink);
+  z-index: 1;
+}
+.fold {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.fold::details-content {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.fold summary {
+  display: none;
+}
+.rows {
+  overflow: hidden auto;
+  padding: 0.5rem;
+  scrollbar-width: thin;
+}
+.hw .row {
+  display: grid;
+  grid-template-columns: 1.375rem 1fr;
+  align-items: center;
+  width: 100%;
+  padding: 0.5rem 0.625rem;
+  border-radius: 0.5rem;
+  row-gap: 0.125rem;
+}
+.row:hover {
+  background: var(--sunken);
+}
+.row[aria-current="true"],
+.row.pending {
+  background: var(--brand-wash);
+  box-shadow: inset 0 0 0 1.5px var(--brand);
+}
+.row .top {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.row .top b {
+  font-size: var(--type-lead);
+}
+.row time {
+  margin-left: auto;
+  color: var(--ink3);
+  font-size: var(--type-small);
+}
+.row .ids {
+  grid-column: 2;
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  color: var(--ink2);
+  font-size: var(--type-note);
+}
+.row .ids .ms {
+  color: var(--ink3);
+  font-size: var(--type-lead);
+}
+.row:is(.dismissed, .escalated) .top b {
+  color: var(--ink3);
+  font-weight: 500;
+}
+.group {
+  border: 1px solid var(--line);
+  border-radius: 0.625rem;
+  margin: 0.25rem 0 0.5rem;
+  background: var(--surface);
+}
+.group > p {
+  font-size: var(--type-note);
+  color: var(--ink2);
+  padding: 0.4375rem 0.625rem 0.25rem;
+}
+.group > p .ms {
+  color: var(--ink3);
+  margin-right: 0.25rem;
+}
+@media (min-width: 1200px) {
+  .st-key-queue-detail {
+    min-height: calc(100vh - 6.25rem);
+  }
+}
+.st-key-all-done {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  padding: 1.25rem;
+  justify-content: space-between;
+}
+.st-key-all-done [data-testid="stHtml"] > div {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+}
+.st-key-all-done .ms {
+  font-size: 2rem;
+  color: var(--brand);
+}
+
+/* Decision bar */
+
+[data-testid="stLayoutWrapper"]:has(> .st-key-decide) {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  margin-top: auto;
+  container-type: inline-size;
+}
+.st-key-decide {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 0.75rem 0.75rem 0 0;
+  padding: 0.75rem 1rem;
+  box-shadow: 0 -8px 24px rgb(15 43 49 / 0.1);
+  flex-wrap: nowrap;
+  gap: 0.625rem;
+  margin-top: 0.25rem;
+}
+.st-key-decide-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.stApp .verdict {
+  color: var(--ink2);
+  font-size: var(--type-lead);
+  font-weight: 550;
+}
+.verdict .ms {
+  margin-right: 0.5rem;
+}
+/* A long note stays within two lines. The tooltip and the decisions have all of it */
+.verdict:is(.escalated, .dismissed) {
+  display: flex;
+  align-items: center;
+}
+.verdict > span:not(.ms) {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+[class*="st-key-note-"] [data-testid="InputInstructions"] {
+  display: none;
+}
+.verdict.escalated .ms {
+  color: var(--risk);
+}
+.verdict.dismissed .ms {
+  color: var(--brand);
+}
+.st-key-decide:has(.st-key-steps) .verdict.open {
+  display: none;
+}
+.st-key-steps {
+  flex-wrap: nowrap;
+}
+.st-key-steps button {
+  padding: 0 0.5rem;
+  min-height: 2.25rem;
+  color: var(--ink2);
+}
+.st-key-decide button {
+  flex: none;
+}
+[data-testid="stHtml"] .place {
+  color: var(--ink2);
+  margin-left: 0.5rem;
+  white-space: nowrap;
+}
+.place b {
+  color: var(--ink);
+}
+@container (max-width: 60rem) {
+  .st-key-decide .verdict.later {
+    display: none;
+  }
+}
+@container (max-width: 41rem) {
+  .st-key-decide button span:has(> [data-testid="stIconMaterial"]):has(+ span) {
+    display: none !important;
+  }
+}
+@container (max-width: 30rem) {
+  .st-key-decide {
+    flex-wrap: wrap;
+  }
+}
+@container (max-width: 49rem) {
+  .place span,
+  .st-key-decide [class*="st-key-hot-"] button::after {
+    display: none;
+  }
+}
+/* Confirms a decision above the bar for ten seconds. The pointer or the focus on it keeps it there */
+[data-testid="stLayoutWrapper"]:has(> [class*="st-key-toast-"]) {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 0.75rem);
+  transform: translateX(-50%);
+  width: max-content;
+}
+[class*="st-key-toast-"] {
+  background: var(--ink);
+  border-radius: 0.625rem;
+  padding: 0.25rem 0.375rem 0.25rem 1rem;
+  box-shadow: var(--float);
+  flex-wrap: nowrap;
+}
+[class*="st-key-toast-"] :is(p, button, span) {
+  color: var(--surface) !important;
+  white-space: nowrap;
+}
+[class*="st-key-toast-"] p {
+  font-weight: 550;
+}
+[class*="st-key-toast-"] p .ms {
+  margin-right: 0.5rem;
+}
+[class*="st-key-toast-"] button {
+  padding: 0 0.625rem;
+}
+[class*="st-key-toast-"] button:hover {
+  background: color-mix(in srgb, var(--surface) 18%, transparent);
+}
+.st-key-toast-0 {
+  animation: toast-0 10s both;
+}
+.st-key-toast-1 {
+  animation: toast-1 10s both;
+}
+[class*="st-key-toast-"]:is(:hover, :focus-within) {
+  animation-play-state: paused;
+}
+@keyframes toast-0 {
+  from {
+    opacity: 0;
+  }
+  2%,
+  96% {
+    opacity: 1;
+    visibility: visible;
+  }
+  to {
+    opacity: 0;
+    visibility: hidden;
+  }
+}
+@keyframes toast-1 {
+  from {
+    opacity: 0;
+  }
+  2%,
+  96% {
+    opacity: 1;
+    visibility: visible;
+  }
+  to {
+    opacity: 0;
+    visibility: hidden;
+  }
+}
+body:has([data-shortcuts="off"]) [class*="st-key-hot-"] button::after {
+  display: none;
+}
+[class*="st-key-hot-"] button::after {
+  font:
+    500 0.6875rem "Atkinson Mono",
+    monospace;
+  border: 1px solid currentColor;
+  opacity: 0.6;
+  border-radius: 0.25rem;
+  padding: 0 0.3125rem;
+  margin-left: 0.5rem;
+  line-height: 1.5;
+}
+[class*="st-key-hot-l-"] button::after {
+  content: "L";
+}
+[class*="st-key-hot-d-"] button::after {
+  content: "D";
+}
+[class*="st-key-hot-e-"] button::after {
+  content: "E";
+}
+[class*="st-key-hot-u-"] button::after {
+  content: "U";
+}
+[class*="st-key-hot-z-"] button::after {
+  content: "Z";
+}
+[class*="st-key-hot-j-"] button::after {
+  content: "J";
+}
+[class*="st-key-hot-k-"] button::after {
+  content: "K";
+}
+[class*="st-key-hot-1-"] button::after {
+  content: "1";
+}
+[class*="st-key-hot-2-"] button::after {
+  content: "2";
+}
+[class*="st-key-hot-3-"] button::after {
+  content: "3";
+}
+[class*="st-key-hot-4-"] button::after {
+  content: "4";
+}
+[class*="st-key-hot-5-"] button::after {
+  content: "5";
+}
+[class*="st-key-hot-6-"] button::after {
+  content: "6";
+}
+[class*="st-key-reasons-"] button > div,
+[class*="st-key-reasons-"] button span {
+  justify-content: flex-start;
+  text-align: left;
+  flex: 1;
+}
+[class*="st-key-reasons-"] button {
+  justify-content: space-between;
+  padding: 0.5rem 0.625rem;
+  min-height: 2.25rem;
+}
+[class*="st-key-reasons-"] button:hover {
+  background: var(--brand-wash);
+}
+
+/* Calendar and desks */
+
+.calendar {
+  width: 17rem;
+}
+.calendar table {
+  width: 100%;
+  margin: 0.5rem 0;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.calendar :is(th, td) {
+  text-align: center;
+  padding: 1px;
+  border: 0;
+  font-size: var(--type-small);
+}
+.calendar th {
+  color: var(--ink3);
+  font-weight: 450;
+}
+.calendar td span {
+  display: block;
+  padding: 0.375rem 0;
+  color: var(--ink3);
+  opacity: 0.75;
+}
+.hw .calendar td button {
+  width: 100%;
+  text-align: center;
+  border-radius: 0.5rem;
+  padding: 0.1875rem 0;
+  font-weight: 650;
+  line-height: 1.2;
+  background: var(--brand-wash);
+}
+.calendar td small {
+  display: block;
+  font-size: 0.625rem;
+  color: inherit;
+}
+.hw .calendar button[aria-pressed="true"] {
+  background: var(--brand);
+  color: var(--on-brand);
+}
+.hw .calendar .both {
+  display: flex;
+  justify-content: space-between;
+  width: 100%;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.5rem;
+  background: var(--brand-wash);
+  margin-bottom: 0.625rem;
+}
+.desks {
+  width: 19rem;
+}
+.desks > div {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 0.25rem;
+  margin: 0.625rem 0;
+}
+.hw .desks button {
+  position: relative;
+  text-align: center;
+  padding: 0.375rem 0;
+  border-radius: 0.375rem;
+  background: var(--canvas);
+  overflow: hidden;
+  font-size: var(--type-small);
+}
+.desks button:hover {
+  background: var(--brand-wash);
+}
+.hw .desks button[aria-pressed="true"] {
+  background: var(--brand);
+  color: var(--on-brand);
+  font-weight: 650;
+}
+.desks button i {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 3px;
+  background: var(--line2);
+}
+
+/* Narrower windows */
+
+@media (max-width: 1199px) {
+  .st-key-queue [data-testid="stHorizontalBlock"]:has(.st-key-queue-list) {
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+  [data-testid="stColumn"]:has(.st-key-queue-list) {
+    position: static;
+    flex: none;
+    width: 100%;
+  }
+  [data-testid="stColumn"]:has(.st-key-queue-detail) {
+    width: 100%;
+    flex: none;
+  }
+  .st-key-queue-list .hw {
+    height: auto;
+  }
+  .shift {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+  }
+  .shift .ticks {
+    flex: 1;
+    margin: 0;
+  }
+  .shift p {
+    white-space: nowrap;
+  }
+  .fold summary {
+    display: flex;
+    justify-content: space-between;
+    padding: 0.5rem 1rem;
+    cursor: pointer;
+    font-weight: 600;
+    list-style: none;
+  }
+  .fold summary span {
+    color: var(--brand);
+  }
+  .fold[open] summary .shut,
+  .fold:not([open]) summary .opened {
+    display: none;
+  }
+  .fold[open] summary {
+    border-bottom: 1px solid var(--line);
+  }
+  .rows {
+    max-height: 22rem;
+  }
+}

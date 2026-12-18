@@ -70,6 +70,11 @@ train:
 api:
 	uv run uvicorn $(MODULE_NAME).api.main:app --reload --reload-dir $(MODULE_NAME)
 
+## Serve the analyst dashboard
+.PHONY: dashboard
+dashboard:
+	uv run streamlit run $(MODULE_NAME)/dashboard/app.py
+
 #################################################################################
 # Self Documenting Commands                                                     #
 #################################################################################
