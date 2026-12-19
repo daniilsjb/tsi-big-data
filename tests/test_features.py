@@ -157,6 +157,17 @@ def test_online_features_match_the_batch_features():
     pd.testing.assert_frame_equal(online, batch, check_dtype=False, check_exact=True)
 
 
+def test_pseudonyms_change_no_feature():
+    rows = random_transactions(3000, accounts=40)
+    pseudonyms = np.random.default_rng(1).permutation(40) + 1000
+    hidden = rows.assign(sender=pseudonyms[rows["sender"]], receiver=pseudonyms[rows["receiver"]])
+
+    features = replay(rows, AccountState())
+    hidden_features = replay(hidden, AccountState())
+
+    pd.testing.assert_frame_equal(hidden_features, features, check_exact=True)
+
+
 def test_a_saved_state_continues_the_stream_exactly():
     rows = random_transactions(3000, accounts=40)
     split = 2001  # Inside a minute: the saved state must not show it to the rest of that minute
