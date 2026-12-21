@@ -32,3 +32,6 @@ models/**
 
 # DuckDB
 .tmp/
+
+# Playwright
+.playwright-cli/
