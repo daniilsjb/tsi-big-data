@@ -1,4 +1,4 @@
-"""Data access for the dashboard: small DuckDB queries over the Parquet outputs of the notebooks.
+"""Data access for the dashboard: small DuckDB queries over the Parquet outputs of the data and training scripts.
 
 The dashboard never loads the full dataset. DuckDB reads only the rows and columns that a view
 needs, and the app caches each result, so a rerun of the Streamlit script costs almost nothing.
@@ -69,7 +69,7 @@ TYPOLOGY = """
 
 
 def missing_files() -> list[Path]:
-    """The files that the app can't open without, and that the notebooks have not written yet."""
+    """The files that the app can't open without, and that the scripts have not written yet."""
     needed = [
         DATA_DIR / "accounts.parquet",
         DATA_DIR / "transactions",
@@ -117,7 +117,7 @@ def connect(
 
 
 def model_card(models_dir: Path = MODELS_DIR) -> dict:
-    """Read the model card written by the training notebook (threshold, capacity, headroom)."""
+    """Read the model card written by training (threshold, capacity, headroom)."""
     return json.loads((models_dir / "model.json").read_text())
 
 
@@ -473,7 +473,7 @@ def scores_by_day(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
 
 
 def fit_thresholds(scores: np.ndarray, budgets, headroom: float) -> np.ndarray:
-    """Fit one alert threshold per daily budget, with the rule of the training notebook.
+    """Fit one alert threshold per daily budget, with the rule that training uses.
 
     The threshold is the lowest score at which the day stays within the budget minus the
     headroom. When even the top score alone breaks a tiny budget, the top score is used.

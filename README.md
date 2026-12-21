@@ -1,176 +1,89 @@
-# Big Data: AML Transaction Monitoring
+# Alert Triage for Anti-Money Laundering
 
-Notebooks, experiments, and model training for AML transaction monitoring on IBM's synthetic AMLworld dataset.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="reports/figures/p7-dashboard-queue-dark.png">
+  <img alt="An analyst's queue in Headwater, with the riskiest alert open" src="reports/figures/p7-dashboard-queue.png">
+</picture>
 
-## Prerequisites
+This repository contains an alert triage system for anti-money laundering: a data pipeline, a machine learning model, a scoring API, and a dashboard for the analysts. It is built on [AMLworld](https://www.kaggle.com/datasets/ealtman2019/ibm-transactions-for-anti-money-laundering-aml), a public dataset of simulated payments from IBM. The work was done for the Big Data course of the master's program in Data Analytics and Artificial Intelligence at Transport and Telecommunication Institute.
 
-You need the following installed on your system:
+## Problem
 
-- uv (Python 3.12+)
-- GNU Make
-- Docker
-- Git
+Banks must investigate suspicious payments, but laundering is rare and every alert takes an analyst's time. Assuming a team of 40 analysts who can review 1,000 alerts a day, this project asks which payments they should review to find as much laundering as possible.
+
+## How It Works
+
+1. **Data pipeline.** DuckDB validates the raw files, converts all amounts to US dollars, and writes one Parquet folder per day. It has processed up to 180 million payments with less than 3 GB of memory.
+2. **Features.** A single payment says little, so 15 of the 23 features describe the history of its two accounts, e.g., how often the sender has paid this receiver before and how long ago each account appeared.
+3. **Model.** LightGBM learns from four days of payments, and the next day tunes its settings. A payment becomes an alert above a score that leaves 10% of the analysts' capacity free for busier days.
+4. **Scoring API.** A FastAPI service scores each payment as it arrives and keeps the account histories up to date in memory. It also explains any score and accepts batches of payments for busy periods.
+5. **Dashboard.** A Streamlit app gives each analyst a queue of up to 25 alerts, with what stands out, where the money moved, and why the model flagged each one. Managers can see what other team sizes would find.
 
 ## Getting Started
 
-```sh
-make requirements   # creates .venv and installs the locked dependencies
-make data           # downloads the public HI-Small dataset into data/raw
-```
+You need Git, GNU Make, and [uv](https://docs.astral.sh/uv/) (Python 3.12). The data take about 1 GB of disk space.
 
-Run `make` with no arguments to list all available commands.
-
-## Common Commands
-
-| Command                   | Description                                                       |
-| ------------------------- | ----------------------------------------------------------------- |
-| `make requirements`       | Create `.venv` (if missing) and install dependencies              |
-| `make lock`               | Update `uv.lock` after editing `pyproject.toml`                   |
-| `make lint`               | Check formatting and lint errors with ruff                        |
-| `make format`             | Auto-fix lint errors and format code with ruff                    |
-| `make test`               | Run tests with pytest                                             |
-| `make notebook NB=...`    | Sync a paired notebook and execute it to refresh outputs          |
-| `make clean`              | Delete `__pycache__` directories                                  |
-| `make data`               | Download the raw dataset (`aml/dataset.py`)                       |
-| `make state`              | Save the account state for online scoring (`aml/state.py`)        |
-| `make train`              | Train the model with the tuned settings (`aml/modeling/train.py`) |
-| `make api`                | Serve the scoring API with auto-reload (`aml/api/main.py`)        |
-| `make dashboard`          | Serve the analyst dashboard (`aml/dashboard/app.py`)              |
-
-## Working on the Project
-
-### Pipeline scripts
-
-The scripts in `aml/` are small CLIs built with [Typer](https://typer.tiangolo.com/). Input and output paths have defaults but can be overridden:
+The data and the model are not part of the repository, so build them first:
 
 ```sh
-uv run python -m aml.modeling.train --help
-uv run python -m aml.modeling.train --model-path models/experiment-1.pkl
+make requirements   # install the dependencies
+make setup          # download and clean the data, compute the features, and train the model
 ```
 
-Use `loguru.logger` for logging and `tqdm` for progress bars. `aml/config.py` sets them up to work together.
-
-### Scoring API
-
-`make api` serves the scoring API on <http://127.0.0.1:8000>, with interactive documentation at <http://127.0.0.1:8000/docs>. It depends on the model written by `notebooks/5.0-db-ml-pipeline` and the account state saved by `make state`, so run both first.
-
-`Dockerfile.api` packages the API with the files it reads:
+Then start the API and the dashboard in two terminals:
 
 ```sh
-docker build -f Dockerfile.api -t aml-api .
-docker run --rm -p 8000:8000 aml-api
+make api         # http://localhost:8000 (SwaggerAPI at /docs)
+make dashboard   # http://localhost:8501
 ```
 
-You may configure it using variables in `.env` (see `.env.example`):
-
-- `AML_FAST_SCORING`: `1` scores with the LightGBM booster on NumPy, `0` with the full scikit-learn pipeline.
-
-### Dashboard
-
-`make dashboard` serves the analyst dashboard, named Headwater, on <http://localhost:8501>. It reads the transactions, features, scores, and model card written by notebooks 3.0 to 5.0, so run those first. Its Payment check and Scoring API pages also need the API started by `make api`.
-
-Decisions on alerts are kept in memory and shared by everyone who has the app open, so a restart clears them. The Decisions page exports them as a CSV file.
-
-`Dockerfile.dashboard` packages the dashboard with the files it reads:
-
-```sh
-docker build -f Dockerfile.dashboard -t aml-dashboard .
-docker run --rm -p 8501:8501 aml-dashboard
-```
-
-`compose.yaml` runs the dashboard together with the API:
+With Docker, one command starts both:
 
 ```sh
 docker compose up --build
 ```
 
-You may configure it using variables in `.env` (see `.env.example`):
+Settings such as the address of the API are explained in [`.env.example`](.env.example).
 
-- `AML_API_URL`: the address of the scoring API that the dashboard calls.
-- `AML_API_PUBLIC_URL`: the address of the API as analysts' browsers see it. Defaults to `AML_API_URL`.
+Run `make help` to view all available commands.
 
-### Notebooks
+### Scoring a Payment
 
-- Name notebooks `<number>-<initials>-<description>.ipynb`, e.g., `1.0-db-initial-data-exploration.ipynb`.
-- Notebooks are self-contained experiments. They use third-party libraries only and never import the `aml` package, so each one shows all of its code. Copy a small helper from an earlier notebook rather than importing it.
-- Notebooks communicate through files: a later notebook reads the raw dataset or the files that earlier notebooks wrote to `data/interim`, `data/processed`, or `models`.
-- Check results with `assert` cells, e.g., expected row counts after loading.
-- Notebooks run with `notebooks/` as the working directory, so they reach project folders through relative paths such as `../data/raw`.
-
-Start Jupyter with `uv run jupyter lab` (or `jupyter lab` from the activated venv), or select `.venv` as the kernel in your editor.
-
-Each notebook is a pair kept in sync by [Jupytext](https://jupytext.readthedocs.io/): a `.py` script in the `py:percent` format (cells start with `# %%`) and an `.ipynb` file with outputs. To work on a notebook:
-
-1. Edit the `.py` file. Edits made in Jupyter work too: Jupyter Lab saves both files when Jupytext is installed.
-2. Sync and execute it to refresh the `.ipynb` and its outputs: `make notebook NB=notebooks/1.0-db-eda.py`
-3. Commit both files. `git diff` and GitHub hide the `.ipynb` JSON, so review the `.py` diff.
-
-To start a new notebook, create the `.py` file and run `make notebook` on it to create the `.ipynb`.
-
-### Paths and configuration
-
-- In the `aml` package, use the paths from `aml.config` (`RAW_DATA_DIR`, `MODELS_DIR`, etc.) instead of hardcoding them. They resolve relative to the project root.
-- Put secrets and machine-specific settings in `.env`. Importing `aml` loads it into `os.environ`.
-- When you add a new variable, also add it with a placeholder value to `.env.example`.
-
-### Data and models
-
-- Contents of `data/` and `models/` are not committed to Git. Only the folder structure is.
-- Treat `data/raw` as read-only. Write transformed data to `data/interim` or `data/processed`.
-
-### Dependencies
-
-Add packages with uv, which updates `pyproject.toml` and `uv.lock` and installs them into `.venv`:
-
-- `dependencies` for anything the `aml` package itself needs at runtime (`uv add`).
-- `[project.optional-dependencies]` for the parts of the `aml` package that the Docker images install (`uv add --optional <name>`):
-  - `api` for the scoring API.
-  - `dashboard` for the analyst dashboard.
-- `[dependency-groups]` for development only (`uv add --group <name>`):
-  - `data` for downloading the raw dataset.
-  - `notebooks` for Jupyter and notebook-only libraries.
-  - `check` for linting and testing.
-  - `dev` for the `api` and `dashboard` extras and every group above. uv installs it by default.
-
-### Before committing
+The following request asks for the score of a payment and the reasons behind it:
 
 ```sh
-make format
-make lint
-make test
+curl http://localhost:8000/explain -H "Content-Type: application/json" -d '{
+  "timestamp": "2022-09-10T15:05:00",
+  "from_bank": "0223", "from_account": "811EDA940",
+  "to_bank": "0048308", "to_account": "811E3C9F0",
+  "amount_paid": 53121.40, "payment_currency": "Saudi Riyal",
+  "amount_received": 53121.40, "receiving_currency": "Saudi Riyal",
+  "payment_format": "ACH"
+}'
 ```
 
-## Project Organization
+The `/score` and `/score/batch` endpoints also add the payments to the account histories.
 
-The layout follows [Cookiecutter Data Science](https://cookiecutter-data-science.drivendata.org/) (v2).
+## Notebooks
 
-```txt
-├── aml                <- Source code for use in this project.
-│   ├── api            <- REST API serving model predictions (FastAPI).
-│   ├── dashboard      <- Analyst-facing dashboard (Streamlit).
-│   ├── modeling
-│   │   ├── __init__.py
-│   │   ├── predict.py <- Code to run model inference with trained models.
-│   │   └── train.py   <- Code to train models.
-│   ├── __init__.py    <- Makes aml a Python module.
-│   ├── config.py      <- Store useful variables and configuration.
-│   ├── dataset.py     <- Scripts to download or generate data.
-│   ├── features.py    <- Code to create features for modeling.
-│   └── state.py       <- Code to save the account state for online scoring.
-├── data
-│   ├── external       <- Data from third party sources.
-│   ├── interim        <- Intermediate data that has been transformed.
-│   ├── processed      <- The final, canonical data sets for modeling.
-│   └── raw            <- The original, immutable data dump.
-├── docs               <- Project documentation.
-├── models             <- Trained and serialized models, model predictions, or model summaries.
-├── notebooks          <- Jupyter notebooks paired with py:percent scripts (see above).
-├── references         <- Data dictionaries, manuals, and all other explanatory materials.
-├── reports            <- Generated analysis as HTML, PDF, LaTeX, etc.
-│   └── figures        <- Generated graphics and figures to be used in reporting.
-├── tests              <- Unit tests for the project code.
-├── .env.example       <- Template for the local .env file.
-├── Makefile           <- Makefile with convenience commands like `make data` or `make train`.
-├── pyproject.toml     <- Project metadata, dependencies, and tool configuration.
-└── README.md
-```
+The analysis is in the notebooks. Later notebooks depend on previous ones, so they should be run in order.
+
+| Notebook                                                              | Question                                                      |
+| --------------------------------------------------------------------- | ------------------------------------------------------------- |
+| [1.0 Exploration](notebooks/1.0-db-eda.ipynb)                         | What does laundering look like in the data?                   |
+| [2.0 Data value chain](notebooks/2.0-db-data-value-chain.ipynb)       | How far does a simple risk table get?                         |
+| [3.0 Data pipeline](notebooks/3.0-db-data-pipeline.ipynb)             | Can the data be prepared reliably and at a larger scale?      |
+| [4.0 Feature engineering](notebooks/4.0-db-feature-engineering.ipynb) | Which features help to find laundering?                       |
+| [5.0 ML pipeline](notebooks/5.0-db-ml-pipeline.ipynb)                 | How well does the tuned model work on new days?               |
+| [6.0 Deployment](notebooks/6.0-db-deployment.ipynb)                   | Does the API give the same scores, and how fast is it?        |
+| [7.0 Error analysis](notebooks/7.0-db-error-analysis.ipynb)           | What does the model miss, and whom does it flag wrongly?      |
+| [8.0 Model comparison](notebooks/8.0-db-model-comparison.ipynb)       | Would XGBoost do better?                                      |
+| [9.0 Feature removal](notebooks/9.0-db-feature-removal.ipynb)         | Does the model need the currencies and the drifting features? |
+
+## Data
+
+AMLworld was published by Altman et al. in [Realistic Synthetic Financial Transactions for Anti-Money Laundering Models](https://arxiv.org/abs/2306.16424) (NeurIPS 2023). This project uses its HI-Small variant, which has 5.08 million payments from September 2022.
+
+## License
+
+The repository is under the MIT License; the embedded fonts keep the SIL Open Font License; the dataset is shared by the authors under the [Community Data License Agreement - Sharing 1.0](https://cdla.dev/sharing-1-0/).

@@ -50,7 +50,7 @@ def main() -> None:
     missing = data.missing_files()
     if missing:
         names = ", ".join(path.relative_to(PROJ_ROOT).as_posix() for path in missing)
-        text = f"Run the notebooks from 3.0 to 5.0, then reload this page. Still missing: {names}"
+        text = f"Run make setup, then reload this page. Still missing: {names}"
         ui.view(ui.empty("hourglass_empty", "No alerts yet", text), "no-scores")
         st.stop()
 

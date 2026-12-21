@@ -50,20 +50,34 @@ notebook:
 # PROJECT RULES                                                                 #
 #################################################################################
 
+## Prepare everything that the API and the dashboard need, from the download to the account state
+.PHONY: setup
+setup: data tables features train state
+
 ## Download the raw dataset into data/raw
 .PHONY: data
 data:
 	uv run python -m $(MODULE_NAME).dataset
 
+## Validate and clean the raw data into Parquet tables
+.PHONY: tables
+tables:
+	uv run python -m $(MODULE_NAME).pipeline
+
+## Compute the feature table
+.PHONY: features
+features:
+	uv run python -m $(MODULE_NAME).features
+
+## Train the model, set its threshold, and score the validation and test days
+.PHONY: train
+train:
+	uv run python -m $(MODULE_NAME).modeling.train
+
 ## Save the account state for online scoring
 .PHONY: state
 state:
 	uv run python -m $(MODULE_NAME).state
-
-## Train the model with the tuned settings
-.PHONY: train
-train:
-	uv run python -m $(MODULE_NAME).modeling.train
 
 ## Serve the scoring API with auto-reload
 .PHONY: api

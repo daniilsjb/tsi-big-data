@@ -3,6 +3,8 @@
 Both implementations follow `notebooks/4.0-db-feature-engineering`. A transaction has its own
 columns and the history of its two accounts. Only earlier minutes count as history, because the
 timestamps have a resolution of one minute. Self-transfers are not counterparties.
+
+Run as a script, the module writes the feature table that the model trains on.
 """
 
 from collections import deque
@@ -11,10 +13,17 @@ import copy
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 import math
+from pathlib import Path
 
 import duckdb
 import numpy as np
 import pandas as pd
+
+import typer
+
+from loguru import logger
+
+from aml.config import PROCESSED_DATA_DIR
 
 CATEGORIES = ["payment_format", "payment_currency", "receiving_currency"]
 
@@ -403,3 +412,52 @@ def build_state(rows: pd.DataFrame) -> AccountState:
         account.trim(state.minute)
 
     return state
+
+
+# ---------------------------------------------------------------------------------- Feature table
+
+app = typer.Typer()
+
+# Days of September 2022 in each period. The warm-up only builds the account histories, and the
+# days after the test days are the tail.
+PERIODS = {
+    "warm-up": [1, 2, 3],
+    "train": [4, 5, 6, 7],
+    "validation": [8],
+    "test": [9, 10],
+}
+
+KEYS = ["transaction_id", "timestamp", "day", "sender", "receiver", "is_laundering", "attempt_id", "typology"]
+
+
+@app.command()
+def main(
+    input_dir: Path = PROCESSED_DATA_DIR / "hi-small",
+    output_dir: Path = PROCESSED_DATA_DIR / "features" / "hi-small",
+) -> None:
+    """Compute the features of every transaction, and write them with their period, one folder per day."""
+    con = duckdb.connect(config={"memory_limit": "2GB", "threads": 4})
+    con.execute("SET enable_progress_bar = false")
+    con.execute(f"""
+        CREATE TABLE transactions AS
+        FROM read_parquet('{input_dir}/*/day=*/*.parquet', hive_partitioning = true)
+        ORDER BY timestamp, transaction_id
+    """)
+
+    rows = con.execute(f"SELECT {', '.join(KEYS)} FROM transactions").df()
+    period_of_day = {day: name for name, days in PERIODS.items() for day in days}
+    rows.insert(3, "period", rows["timestamp"].dt.day.map(period_of_day).fillna("tail"))
+
+    table = rows.join(batch_features(con, "transactions"), on="transaction_id")
+    con.register("feature_table", table)
+
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    con.execute(f"""
+        COPY (SELECT * REPLACE (day::DATE AS day) FROM feature_table ORDER BY timestamp, transaction_id)
+        TO '{output_dir}' (FORMAT parquet, PARTITION_BY (day), COMPRESSION zstd, OVERWRITE)
+    """)
+    logger.success(f"Features of {len(table):,} transactions saved to {output_dir}")
+
+
+if __name__ == "__main__":
+    app()

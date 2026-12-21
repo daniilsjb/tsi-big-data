@@ -27,7 +27,7 @@ from aml.dashboard.views import (
 )
 
 APP = str(PROJ_ROOT / "aml" / "dashboard" / "app.py")
-needs_scores = pytest.mark.skipif(bool(data.missing_files()), reason="Run notebooks 3.0 to 5.0 first")
+needs_scores = pytest.mark.skipif(bool(data.missing_files()), reason="Run make setup first")
 
 
 @pytest.fixture(autouse=True)
