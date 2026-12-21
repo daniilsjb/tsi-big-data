@@ -44,6 +44,8 @@ notebooks = [
     "networkx==3.7",
     "optuna==5.0.0",
     "psutil==7.2.2",
+    "xgboost==3.5.0; sys_platform == 'darwin'",
+    "xgboost-cpu==3.5.0; sys_platform != 'darwin'",  # Without the GPU libraries
 ]
 check = [
     "httpx2==2.16.0",
@@ -94,7 +96,7 @@ section-order = [
 
 [tool.ruff.lint.isort.sections]
 data = ["numpy", "pandas", "pyarrow", "duckdb", "networkx"]
-ml = ["sklearn", "lightgbm", "optuna", "joblib"]
+ml = ["sklearn", "lightgbm", "xgboost", "optuna", "joblib"]
 viz = ["matplotlib", "IPython"]
 app = ["fastapi", "pydantic", "uvicorn", "streamlit", "httpx2", "typer"]
 utils = ["loguru", "dotenv", "tqdm", "psutil", "kagglehub", "pytest"]
