@@ -33,7 +33,7 @@ make setup          # download and clean the data, compute the features, and tra
 Then start the API and the dashboard in two terminals:
 
 ```sh
-make api         # http://localhost:8000 (SwaggerAPI at /docs)
+make api         # http://localhost:8000 (Swagger UI at /docs)
 make dashboard   # http://localhost:8501
 ```
 
