@@ -199,15 +199,18 @@ print(f"All {len(online):,} test rows match, at {microseconds:.0f} µs per trans
 # scores on the test days should match those of the saved model:
 
 # %%
-retrained_path = SCRATCH_DIR / "model.joblib"
+retrained_dir = SCRATCH_DIR / "retrained"
 subprocess.run(
-    [sys.executable, "-m", "aml.modeling.train", "--model-path", str(retrained_path)],
+    [
+        *(sys.executable, "-m", "aml.modeling.train"),
+        *("--models-dir", str(retrained_dir), "--scores-dir", str(retrained_dir)),
+    ],
     check=True,
     stdout=subprocess.DEVNULL,
 )
 
 saved = joblib.load(MODELS_DIR / "model.joblib")
-retrained = joblib.load(retrained_path)
+retrained = joblib.load(retrained_dir / "model.joblib")
 
 saved_scores = saved.predict_proba(test_features)[:, 1]
 retrained_scores = retrained.predict_proba(test_features)[:, 1]
